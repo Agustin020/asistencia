@@ -11,6 +11,9 @@ export const PERMISOS = {
   'usuarios.gestionar': 'Alta, baja y modificación de usuarios',
   'roles.gestionar': 'Alta, baja y modificación de roles y permisos',
   'auditoria.ver': 'Ver el registro de actividad',
+  'invitados.ver': 'Ver invitados, panel de ingresos e historial de escaneos',
+  'invitados.gestionar': 'Alta, baja y edición de invitados, importación, QR y ajustes',
+  'puerta.escanear': 'Escanear QR y registrar ingresos en la puerta',
 };
 
 export const TODOS = Object.keys(PERMISOS);
@@ -26,5 +29,10 @@ export const ROLES_INICIALES = [
     nombre: 'Supervisor',
     descripcion: 'Marca entradas y salidas en la puerta',
     permisos: ['asistencia.ver', 'asistencia.marcar', 'reportes.exportar', 'turnos.ver', 'personal.ver'],
+  },
+  {
+    nombre: 'Operador de puerta',
+    descripcion: 'Escanea los QR de los invitados en la puerta',
+    permisos: ['puerta.escanear'],
   },
 ];

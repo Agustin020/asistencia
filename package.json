@@ -20,6 +20,8 @@
     "jsonwebtoken": "^9.0.3",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
-    "pg": "^8.23.1"
+    "jsqr": "^1.4.0",
+    "pg": "^8.23.1",
+    "qrcode-generator": "^1.4.4"
   }
 }

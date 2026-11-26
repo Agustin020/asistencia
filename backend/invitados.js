@@ -1,0 +1,667 @@
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import { query, one, tx } from './db.js';
+import { auth, can, log } from './auth.js';
+
+const bad = (res, error, status = 400) => res.status(status).json({ error });
+const txt = (s, max = 200) => String(s ?? '').trim().slice(0, max);
+const soloDigitos = (s) => String(s ?? '').replace(/\D/g, '');
+const nuevoToken = () => crypto.randomBytes(16).toString('base64url'); // 128 bits, 22 caracteres
+const hashToken = (t) => crypto.createHash('sha256').update(t).digest('hex');
+const nombreInv = (i) => `${i.apellido}, ${i.nombre} (DNI ${i.dni})`;
+// El servidor corre en UTC; los textos que se guardan usan la hora del evento.
+const ZONA = process.env.TZ_EVENTO || 'America/Argentina/Mendoza';
+const fmtLocal = (d) =>
+  new Date(d).toLocaleString('es-AR', { timeZone: ZONA, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+const lista = (s) => String(s || '').split(/\r?\n|,/).map((x) => x.trim()).filter(Boolean);
+
+const MENSAJE_DEF = '¡Hola {nombre}! Esta es tu entrada para {evento}. Mostrá el QR en la puerta: {enlace}';
+
+// Tipos de entrada en el orden definido; el primero es el que se usa si no se indica uno.
+const leerTipos = () => query('SELECT id, nombre, color, orden FROM tipos_entrada ORDER BY orden, nombre');
+const coloresTipos = async () => Object.fromEntries((await leerTipos()).map((t) => [t.nombre, t.color]));
+
+// ───────────────────────── Eventos ─────────────────────────
+
+const leerEvento = (id) => one('SELECT * FROM eventos WHERE id = $1', [Number(id) || 0]);
+
+// Lo que el frontend necesita de un evento (el mensaje vacío se completa con el de siempre).
+const eventoPublico = (e) =>
+  e && {
+    id: e.id,
+    nombre: e.nombre,
+    desde: e.desde,
+    hasta: e.hasta,
+    lugar: e.lugar,
+    puertas: lista(e.puertas),
+    mensaje: e.mensaje || MENSAJE_DEF,
+    archivado: e.archivado,
+  };
+
+const ventanaDe = (e) => ({ desde: e?.desde || null, hasta: e?.hasta || null });
+
+function fueraDeVentana(e, momento) {
+  if (e.desde && momento < new Date(e.desde)) return 'antes';
+  if (e.hasta && momento > new Date(e.hasta)) return 'despues';
+  return null;
+}
+
+// Las rutas de invitados trabajan siempre sobre un evento: ?evento= en las consultas, evento_id en el cuerpo.
+async function eventoPedido(req, res) {
+  const ev = await leerEvento(req.query.evento ?? req.body.evento_id);
+  if (!ev) bad(res, 'Elegí un evento');
+  return ev;
+}
+
+// ───────────────────────── Ingreso (núcleo del control en la puerta) ─────────────────────────
+
+// Lo que se muestra en la puerta. Nunca incluye el token.
+const publico = (i, colores = {}) =>
+  i && {
+    id: i.id,
+    nombre: i.nombre,
+    apellido: i.apellido,
+    dni: i.dni,
+    tipo: i.tipo,
+    tipo_color: colores[i.tipo] || '#64748b',
+    mesa: i.mesa,
+    acompanantes: i.acompanantes,
+    observaciones: i.observaciones,
+  };
+
+async function datosIngreso(inv) {
+  if (!inv?.ingreso) return null;
+  const u = inv.ingreso_por ? await one('SELECT nombre FROM usuarios WHERE id = $1', [inv.ingreso_por]) : null;
+  return { momento: inv.ingreso, puerta: inv.ingreso_puerta, por: u?.nombre || '', offline: inv.ingreso_offline };
+}
+
+// El QR lleva sólo el token; si alguien escanea un enlace /i/<token>, también se acepta.
+const extraerToken = (s) => {
+  const t = String(s ?? '').trim().split('/').pop().split('?')[0];
+  return /^[A-Za-z0-9_-]{16,64}$/.test(t) ? t : null;
+};
+
+/**
+ * Valida y registra un ingreso en la puerta de un evento. La validación es siempre en el servidor y el
+ * UPDATE es atómico: si dos puertas escanean el mismo QR a la vez, sólo una lo marca y la otra recibe "usado".
+ * Una entrada de otro evento se rechaza. Con `offline`, `momento` es la hora en que se escaneó sin conexión
+ * y un "usado" se registra como conflicto.
+ */
+async function registrarIngreso(req, { ev, token, id, codigo = '', puerta, metodo, momento = null, offline = false, localId = null }) {
+  const cuando = momento ? new Date(momento) : new Date();
+  let inv = token ? await one('SELECT * FROM invitados WHERE token = $1', [token]) : id ? await one('SELECT * FROM invitados WHERE id = $1', [id]) : null;
+
+  let resultado;
+  let detalle = '';
+  if (!inv) resultado = 'invalido';
+  else if (inv.evento_id !== ev.id) {
+    resultado = 'otro_evento';
+    const otro = await leerEvento(inv.evento_id);
+    detalle = `Es una entrada de “${otro?.nombre || 'otro evento'}”`;
+  } else if (inv.anulado) resultado = 'anulado';
+  else if (fueraDeVentana(ev, cuando)) {
+    resultado = 'fuera_horario';
+    detalle = fueraDeVentana(ev, cuando) === 'antes' ? 'Todavía no está habilitado' : 'La entrada venció';
+  } else {
+    const marcado = await one(
+      `UPDATE invitados SET ingreso = COALESCE($2::timestamptz, now()), ingreso_puerta = $3, ingreso_por = $4,
+         ingreso_offline = $5, actualizado = now()
+       WHERE id = $1 AND ingreso IS NULL AND NOT anulado RETURNING *`,
+      [inv.id, momento ? cuando : null, puerta, req.user.id, offline],
+    );
+    if (marcado) {
+      inv = marcado;
+      resultado = 'valido';
+    } else {
+      inv = await one('SELECT * FROM invitados WHERE id = $1', [inv.id]);
+      resultado = inv.anulado ? 'anulado' : offline ? 'conflicto' : 'usado';
+      if (resultado === 'conflicto') {
+        detalle = `Ya había ingresado el ${fmtLocal(inv.ingreso)} por ${inv.ingreso_puerta || '—'}; se volvió a escanear sin conexión`;
+      }
+    }
+  }
+
+  await query(
+    `INSERT INTO escaneos (evento_id, invitado_id, resultado, detalle, codigo, puerta, metodo, offline, usuario_id, local_id, momento)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [ev.id, inv?.id ?? null, resultado, detalle, txt(codigo, 8), puerta, metodo, offline, req.user.id, localId, cuando],
+  );
+  // De otro evento no se muestran los datos de la persona: sólo el aviso.
+  const visible = resultado === 'otro_evento' ? null : inv;
+  return {
+    resultado,
+    detalle,
+    invitado: publico(visible, visible ? await coloresTipos() : {}),
+    ingreso: await datosIngreso(visible),
+    ventana: ventanaDe(ev),
+  };
+}
+
+// ───────────────────────── Rutas públicas (enlace personal del invitado) ─────────────────────────
+
+export const publicoRouter = Router();
+
+publicoRouter.get('/invitacion/:token', async (req, res) => {
+  const token = extraerToken(req.params.token);
+  const inv = token ? await one('SELECT * FROM invitados WHERE token = $1', [token]) : null;
+  if (!inv || inv.anulado) return bad(res, 'Esta invitación no es válida o fue anulada', 404);
+  const ev = await leerEvento(inv.evento_id);
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    evento: ev?.nombre || process.env.EVENT_NAME || 'Mendotaku',
+    lugar: ev?.lugar || '',
+    nombre: inv.nombre,
+    apellido: inv.apellido,
+    tipo: inv.tipo,
+    tipo_color: (await coloresTipos())[inv.tipo] || '#64748b',
+    mesa: inv.mesa,
+    acompanantes: inv.acompanantes,
+    token: inv.token,
+    usado: !!inv.ingreso,
+    ventana: ventanaDe(ev),
+  });
+});
+
+// ───────────────────────── Rutas internas ─────────────────────────
+
+const r = Router();
+// Se monta en /api junto al router de asistencia: sólo atiende sus rutas, el resto lo deja pasar sin autenticar dos veces.
+r.use((req, res, next) =>
+  /^\/(eventos|invitados|puerta|escaneos|ajustes|tipos)(\/|$)/.test(req.path) ? auth(req, res, next) : next('router'),
+);
+r.param('id', (req, res, next, v) => (/^\d{1,9}$/.test(v) ? next() : bad(res, 'ID inválido')));
+
+const SEL_INV = `
+  SELECT i.id, i.evento_id, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones,
+         i.anulado, i.ingreso, i.ingreso_puerta, i.ingreso_offline, i.creado, u.nombre AS ingreso_por
+  FROM invitados i LEFT JOIN usuarios u ON u.id = i.ingreso_por`;
+
+r.get('/ajustes', can('invitados.ver', 'puerta.escanear'), async (req, res) => {
+  const tipos = await leerTipos();
+  res.json({ tipos, tipos_lista: tipos.map((t) => t.nombre), mensaje_def: MENSAJE_DEF });
+});
+
+// ───────── Eventos (ABM) ─────────
+
+r.get('/eventos', can('invitados.ver', 'puerta.escanear'), async (req, res) => {
+  const filas = await query(`
+    SELECT e.*,
+           COUNT(i.id)::int AS total,
+           COUNT(i.id) FILTER (WHERE NOT i.anulado)::int AS activos,
+           COUNT(i.id) FILTER (WHERE i.ingreso IS NOT NULL)::int AS ingresaron,
+           COALESCE(SUM(1 + i.acompanantes) FILTER (WHERE NOT i.anulado), 0)::int AS personas
+    FROM eventos e LEFT JOIN invitados i ON i.evento_id = e.id
+    GROUP BY e.id
+    ORDER BY e.archivado, COALESCE(e.desde, e.creado) DESC`);
+  res.json(filas.map((e) => ({ ...eventoPublico(e), total: e.total, activos: e.activos, ingresaron: e.ingresaron, personas: e.personas })));
+});
+
+function datosEvento(b) {
+  const fecha = (v) => (v ? (Number.isNaN(Date.parse(v)) ? undefined : new Date(v).toISOString()) : null);
+  const e = {
+    nombre: txt(b.nombre, 80),
+    desde: fecha(b.desde),
+    hasta: fecha(b.hasta),
+    lugar: txt(b.lugar, 120),
+    puertas: lista(b.puertas).map((p) => p.slice(0, 60)).join('\n') || 'Puerta principal',
+    mensaje: txt(b.mensaje, 600),
+  };
+  if (!e.nombre) return { error: 'El nombre del evento es obligatorio' };
+  if (e.desde === undefined || e.hasta === undefined) return { error: 'Fecha inválida' };
+  if (e.desde && e.hasta && e.hasta < e.desde) return { error: 'El “hasta” no puede ser anterior al “desde”' };
+  if (e.mensaje === MENSAJE_DEF) e.mensaje = '';
+  return { e };
+}
+
+r.post('/eventos', can('invitados.gestionar'), async (req, res) => {
+  const { e, error } = datosEvento(req.body);
+  if (error) return bad(res, error);
+  const row = await one(
+    'INSERT INTO eventos (nombre, desde, hasta, lugar, puertas, mensaje) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
+    [e.nombre, e.desde, e.hasta, e.lugar, e.puertas, e.mensaje],
+  );
+  await log(req, 'evento.crear', e.nombre);
+  res.status(201).json(eventoPublico(row));
+});
+
+r.put('/eventos/:id', can('invitados.gestionar'), async (req, res) => {
+  const { e, error } = datosEvento(req.body);
+  if (error) return bad(res, error);
+  const row = await one(
+    'UPDATE eventos SET nombre = $1, desde = $2, hasta = $3, lugar = $4, puertas = $5, mensaje = $6 WHERE id = $7 RETURNING *',
+    [e.nombre, e.desde, e.hasta, e.lugar, e.puertas, e.mensaje, req.params.id],
+  );
+  if (!row) return bad(res, 'Evento inexistente', 404);
+  await log(req, 'evento.editar', e.nombre);
+  res.json(eventoPublico(row));
+});
+
+// Archivado: deja de ofrecerse en la puerta, pero conserva invitados e historial para consultar o exportar.
+r.post('/eventos/:id/archivar', can('invitados.gestionar'), async (req, res) => {
+  const archivar = req.body.archivar !== false;
+  const row = await one('UPDATE eventos SET archivado = $2 WHERE id = $1 RETURNING *', [req.params.id, archivar]);
+  if (!row) return bad(res, 'Evento inexistente', 404);
+  await log(req, archivar ? 'evento.archivar' : 'evento.desarchivar', row.nombre);
+  res.json(eventoPublico(row));
+});
+
+// Trae invitados de otro evento (por ejemplo, la misma lista para el segundo día). Cada copia tiene su propio QR.
+r.post('/eventos/:id/copiar', can('invitados.gestionar'), async (req, res) => {
+  const destino = await leerEvento(req.params.id);
+  const origen = await leerEvento(req.body.desde_id);
+  if (!destino || !origen) return bad(res, 'Evento inexistente', 404);
+  if (origen.id === destino.id) return bad(res, 'Elegí otro evento como origen');
+  const resultado = await tx(async (t) => {
+    const yaEstan = new Set((await t.query('SELECT dni FROM invitados WHERE evento_id = $1', [destino.id])).map((f) => f.dni));
+    const fuente = await t.query('SELECT * FROM invitados WHERE evento_id = $1 AND NOT anulado ORDER BY apellido, nombre', [origen.id]);
+    let copiados = 0;
+    for (const i of fuente) {
+      if (yaEstan.has(i.dni)) continue;
+      await t.query(
+        `INSERT INTO invitados (evento_id, nombre, apellido, dni, tipo, mesa, acompanantes, email, telefono, observaciones, token)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [destino.id, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones, nuevoToken()],
+      );
+      copiados++;
+    }
+    return { copiados, salteados: fuente.length - copiados };
+  });
+  await log(req, 'evento.copiar_invitados', `${resultado.copiados} de ${origen.nombre} a ${destino.nombre}`);
+  res.json(resultado);
+});
+
+// Eliminar un evento borra sus invitados y su historial (privacidad al terminar). Con invitados, se confirma con el nombre.
+r.delete('/eventos/:id', can('invitados.gestionar'), async (req, res) => {
+  const ev = await leerEvento(req.params.id);
+  if (!ev) return bad(res, 'Evento inexistente', 404);
+  const { n } = await one('SELECT COUNT(*)::int AS n FROM invitados WHERE evento_id = $1', [ev.id]);
+  if (n && txt(req.body.confirmar).toLowerCase() !== ev.nombre.trim().toLowerCase()) {
+    return bad(res, `Escribí el nombre del evento (“${ev.nombre}”) para confirmar`);
+  }
+  await query('DELETE FROM eventos WHERE id = $1', [ev.id]);
+  await log(req, 'evento.eliminar', `${ev.nombre}: ${n} invitados y su historial`);
+  res.json({ borrados: n });
+});
+
+// ───────── Invitados ─────────
+
+// Liviano: el panel lo consulta seguido y sólo baja la lista completa si cambió la firma.
+r.get('/invitados/resumen', can('invitados.ver'), async (req, res) => {
+  const ev = await eventoPedido(req, res);
+  if (!ev) return;
+  res.json(
+    await one(
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE NOT anulado)::int AS activos,
+              COUNT(*) FILTER (WHERE ingreso IS NOT NULL)::int AS ingresaron,
+              COUNT(*) FILTER (WHERE ingreso IS NULL AND NOT anulado)::int AS pendientes,
+              COUNT(*) FILTER (WHERE anulado)::int AS anulados,
+              COALESCE(SUM(1 + acompanantes) FILTER (WHERE NOT anulado), 0)::int AS personas,
+              COALESCE(SUM(1 + acompanantes) FILTER (WHERE ingreso IS NOT NULL), 0)::int AS personas_ingresaron,
+              COALESCE(MAX(actualizado)::text, '') || ':' || COUNT(*) AS firma
+       FROM invitados WHERE evento_id = $1`,
+      [ev.id],
+    ),
+  );
+});
+
+r.get('/invitados', can('invitados.ver'), async (req, res) => {
+  const ev = await eventoPedido(req, res);
+  if (!ev) return;
+  res.json(await query(`${SEL_INV} WHERE i.evento_id = $1 ORDER BY i.apellido, i.nombre`, [ev.id]));
+});
+
+r.get('/invitados/:id/qr', can('invitados.gestionar'), async (req, res) => {
+  const inv = await one(
+    'SELECT id, evento_id, token, nombre, apellido, telefono, email, tipo, mesa, acompanantes, dni, anulado FROM invitados WHERE id = $1',
+    [req.params.id],
+  );
+  if (!inv) return bad(res, 'Invitado inexistente', 404);
+  res.json({ ...inv, tipo_color: (await coloresTipos())[inv.tipo] || '#64748b', evento: eventoPublico(await leerEvento(inv.evento_id)) });
+});
+
+// Para el PDF masivo de entradas: tokens de los invitados pedidos (o de todos los activos del evento).
+r.post('/invitados/qr-lote', can('invitados.gestionar'), async (req, res) => {
+  const ev = await eventoPedido(req, res);
+  if (!ev) return;
+  const ids = new Set((Array.isArray(req.body.ids) ? req.body.ids : []).map(Number).filter(Number.isInteger));
+  const filas = await query(
+    `SELECT i.id, i.token, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, COALESCE(t.color, '#64748b') AS tipo_color
+     FROM invitados i LEFT JOIN tipos_entrada t ON t.nombre = i.tipo
+     WHERE i.evento_id = $1 AND NOT i.anulado ORDER BY i.apellido, i.nombre`,
+    [ev.id],
+  );
+  res.json(ids.size ? filas.filter((f) => ids.has(f.id)) : filas);
+});
+
+function datosInvitado(b, tipos) {
+  const i = {
+    nombre: txt(b.nombre, 60),
+    apellido: txt(b.apellido, 60),
+    dni: soloDigitos(b.dni),
+    tipo: txt(b.tipo, 40) || tipos[0] || 'General',
+    mesa: txt(b.mesa, 40),
+    acompanantes: Math.max(0, Math.min(50, parseInt(b.acompanantes, 10) || 0)),
+    email: txt(b.email, 120),
+    telefono: txt(b.telefono, 40),
+    observaciones: txt(b.observaciones, 300),
+  };
+  if (!i.nombre || !i.apellido) return { error: 'Nombre y apellido son obligatorios' };
+  if (i.dni.length < 6 || i.dni.length > 9) return { error: 'DNI inválido (6 a 9 dígitos)' };
+  if (i.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(i.email)) return { error: 'Email inválido' };
+  // El tipo tiene que existir en el ABM (sin importar mayúsculas); se guarda con el nombre exacto del ABM.
+  const igual = tipos.find((t) => t.toLowerCase() === i.tipo.toLowerCase());
+  if (!igual) return { error: `El tipo de entrada "${i.tipo}" no existe (tipos: ${tipos.join(', ')})` };
+  i.tipo = igual;
+  return { i };
+}
+
+const dniOcupado = async (eventoId, dni, exceptoId = 0) =>
+  one('SELECT apellido, nombre FROM invitados WHERE evento_id = $1 AND dni = $2 AND id <> $3', [eventoId, dni, exceptoId]);
+
+r.post('/invitados', can('invitados.gestionar'), async (req, res) => {
+  const ev = await eventoPedido(req, res);
+  if (!ev) return;
+  const { i, error } = datosInvitado(req.body, (await leerTipos()).map((t) => t.nombre));
+  if (error) return bad(res, error);
+  const otro = await dniOcupado(ev.id, i.dni);
+  if (otro) return bad(res, `En este evento ya está ${otro.apellido}, ${otro.nombre} con el DNI ${i.dni}`, 409);
+  const row = await one(
+    `INSERT INTO invitados (evento_id, nombre, apellido, dni, tipo, mesa, acompanantes, email, telefono, observaciones, token)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+    [ev.id, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones, nuevoToken()],
+  );
+  await log(req, 'invitado.crear', `${nombreInv(i)} – ${ev.nombre}`);
+  res.status(201).json(row);
+});
+
+// Edición; con evento_id distinto, mueve al invitado a otro evento (si todavía no ingresó).
+r.put('/invitados/:id', can('invitados.gestionar'), async (req, res) => {
+  const actual = await one('SELECT * FROM invitados WHERE id = $1', [req.params.id]);
+  if (!actual) return bad(res, 'Invitado inexistente', 404);
+  const { i, error } = datosInvitado(req.body, (await leerTipos()).map((t) => t.nombre));
+  if (error) return bad(res, error);
+  let eventoId = actual.evento_id;
+  if (req.body.evento_id && Number(req.body.evento_id) !== actual.evento_id) {
+    const destino = await leerEvento(req.body.evento_id);
+    if (!destino) return bad(res, 'Evento inexistente', 404);
+    if (actual.ingreso) return bad(res, 'Ya ingresó a su evento: no se puede mover a otro');
+    eventoId = destino.id;
+  }
+  const otro = await dniOcupado(eventoId, i.dni, actual.id);
+  if (otro) return bad(res, `En ese evento ya está ${otro.apellido}, ${otro.nombre} con el DNI ${i.dni}`, 409);
+  await query(
+    `UPDATE invitados SET evento_id = $1, nombre = $2, apellido = $3, dni = $4, tipo = $5, mesa = $6, acompanantes = $7,
+       email = $8, telefono = $9, observaciones = $10, actualizado = now() WHERE id = $11`,
+    [eventoId, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones, actual.id],
+  );
+  const movido = eventoId !== actual.evento_id ? ` (movido a ${(await leerEvento(eventoId)).nombre})` : '';
+  await log(req, 'invitado.editar', nombreInv(i) + movido);
+  res.json({ ok: true, movido: !!movido });
+});
+
+// Baja: anula la entrada (el QR deja de servir) pero conserva el historial. También permite reactivar.
+r.post('/invitados/:id/anular', can('invitados.gestionar'), async (req, res) => {
+  const anular = req.body.anular !== false;
+  const row = await one('UPDATE invitados SET anulado = $2, actualizado = now() WHERE id = $1 RETURNING *', [req.params.id, anular]);
+  if (!row) return bad(res, 'Invitado inexistente', 404);
+  await log(req, anular ? 'invitado.anular' : 'invitado.reactivar', nombreInv(row));
+  res.json({ ok: true });
+});
+
+r.post('/invitados/:id/regenerar', can('invitados.gestionar'), async (req, res) => {
+  const row = await one('UPDATE invitados SET token = $2, actualizado = now() WHERE id = $1 RETURNING *', [req.params.id, nuevoToken()]);
+  if (!row) return bad(res, 'Invitado inexistente', 404);
+  await log(req, 'invitado.regenerar_qr', `${nombreInv(row)}: el QR anterior quedó inválido`);
+  res.json({ ok: true });
+});
+
+r.post('/invitados/:id/revertir', can('invitados.gestionar'), async (req, res) => {
+  const row = await one(
+    `UPDATE invitados SET ingreso = NULL, ingreso_puerta = '', ingreso_por = NULL, ingreso_offline = FALSE, actualizado = now()
+     WHERE id = $1 RETURNING *`,
+    [req.params.id],
+  );
+  if (!row) return bad(res, 'Invitado inexistente', 404);
+  await log(req, 'invitado.revertir_ingreso', nombreInv(row));
+  res.json({ ok: true });
+});
+
+r.delete('/invitados/:id', can('invitados.gestionar'), async (req, res) => {
+  const row = await one('SELECT * FROM invitados WHERE id = $1', [req.params.id]);
+  if (!row) return bad(res, 'Invitado inexistente', 404);
+  if (row.ingreso) return bad(res, 'Ya ingresó: anulalo en lugar de eliminarlo para conservar el registro');
+  await query('DELETE FROM invitados WHERE id = $1', [row.id]);
+  await log(req, 'invitado.eliminar', nombreInv(row));
+  res.json({ ok: true });
+});
+
+// Importación masiva al evento elegido: el navegador lee el Excel/CSV y manda las filas ya separadas en columnas.
+// Valida obligatorios y duplicados (contra el evento y dentro del mismo archivo). Con `probar`, no guarda nada.
+r.post('/invitados/importar', can('invitados.gestionar'), async (req, res) => {
+  const ev = await eventoPedido(req, res);
+  if (!ev) return;
+  const filas = (Array.isArray(req.body.filas) ? req.body.filas : []).slice(0, 5000);
+  const probar = req.body.probar === true;
+  const tipos = (await leerTipos()).map((t) => t.nombre);
+  const existentes = new Set((await query('SELECT dni FROM invitados WHERE evento_id = $1', [ev.id])).map((f) => f.dni));
+  const vistos = new Set();
+  const validos = [];
+  const errores = [];
+  const duplicados = [];
+  filas.forEach((f, n) => {
+    const linea = Number(f._linea) || n + 2;
+    const { i, error } = datosInvitado(f, tipos);
+    if (error) return errores.push(`Fila ${linea}: ${error}`);
+    if (existentes.has(i.dni)) return duplicados.push(`Fila ${linea}: DNI ${i.dni} (${i.apellido}, ${i.nombre}) ya está en este evento`);
+    if (vistos.has(i.dni)) return duplicados.push(`Fila ${linea}: DNI ${i.dni} repetido en el archivo`);
+    vistos.add(i.dni);
+    validos.push(i);
+  });
+  if (!probar && validos.length) {
+    await tx(async (t) => {
+      for (const i of validos) {
+        await t.query(
+          `INSERT INTO invitados (evento_id, nombre, apellido, dni, tipo, mesa, acompanantes, email, telefono, observaciones, token)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          [ev.id, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones, nuevoToken()],
+        );
+      }
+    });
+    await log(req, 'invitados.importar', `${ev.nombre}: ${validos.length} nuevos, ${duplicados.length} duplicados, ${errores.length} con error`);
+  }
+  res.json({ validos: validos.length, importados: probar ? 0 : validos.length, errores, duplicados });
+});
+
+// ───────── Tipos de entrada (ABM, comunes a todos los eventos) ─────────
+
+r.get('/tipos', can('invitados.ver'), async (req, res) => {
+  res.json(
+    await query(`
+      SELECT t.id, t.nombre, t.color, t.orden,
+             COUNT(i.id)::int AS total,
+             COUNT(i.id) FILTER (WHERE i.ingreso IS NOT NULL)::int AS ingresaron,
+             COUNT(i.id) FILTER (WHERE i.ingreso IS NULL AND NOT i.anulado)::int AS pendientes,
+             COUNT(i.id) FILTER (WHERE i.anulado)::int AS anulados
+      FROM tipos_entrada t LEFT JOIN invitados i ON i.tipo = t.nombre
+      GROUP BY t.id ORDER BY t.orden, t.nombre`),
+  );
+});
+
+function datosTipo(b) {
+  const t = {
+    nombre: txt(b.nombre, 40).replace(/[,\n]/g, ' ').trim(),
+    color: /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#64748b',
+    orden: Math.max(0, Math.min(999, parseInt(b.orden, 10) || 0)),
+  };
+  if (!t.nombre) return { error: 'El nombre del tipo es obligatorio' };
+  return { t };
+}
+
+// Evita "VIP" y "vip" como tipos distintos.
+const nombreTipoOcupado = async (nombre, exceptoId = 0) =>
+  !!(await one('SELECT 1 FROM tipos_entrada WHERE lower(nombre) = lower($1) AND id <> $2', [nombre, exceptoId]));
+
+r.post('/tipos', can('invitados.gestionar'), async (req, res) => {
+  const { t, error } = datosTipo(req.body);
+  if (error) return bad(res, error);
+  if (await nombreTipoOcupado(t.nombre)) return bad(res, `Ya existe el tipo "${t.nombre}"`, 409);
+  const row = await one('INSERT INTO tipos_entrada (nombre, color, orden) VALUES ($1, $2, $3) RETURNING *', [t.nombre, t.color, t.orden]);
+  await log(req, 'tipo_entrada.crear', t.nombre);
+  res.status(201).json(row);
+});
+
+// Al renombrar, los invitados de ese tipo pasan al nombre nuevo en la misma transacción.
+r.put('/tipos/:id', can('invitados.gestionar'), async (req, res) => {
+  const actual = await one('SELECT * FROM tipos_entrada WHERE id = $1', [req.params.id]);
+  if (!actual) return bad(res, 'Tipo inexistente', 404);
+  const { t, error } = datosTipo(req.body);
+  if (error) return bad(res, error);
+  if (await nombreTipoOcupado(t.nombre, actual.id)) return bad(res, `Ya existe el tipo "${t.nombre}"`, 409);
+  const movidos = await tx(async (q) => {
+    await q.query('UPDATE tipos_entrada SET nombre = $1, color = $2, orden = $3 WHERE id = $4', [t.nombre, t.color, t.orden, actual.id]);
+    if (t.nombre === actual.nombre) return 0;
+    return (await q.query('UPDATE invitados SET tipo = $1, actualizado = now() WHERE tipo = $2 RETURNING id', [t.nombre, actual.nombre])).length;
+  });
+  await log(req, 'tipo_entrada.editar', t.nombre === actual.nombre ? t.nombre : `${actual.nombre} → ${t.nombre} (${movidos} invitados actualizados)`);
+  res.json({ ok: true, movidos });
+});
+
+// Pasa todos los invitados de un tipo a otro (por ejemplo, antes de eliminarlo).
+r.post('/tipos/:id/reasignar', can('invitados.gestionar'), async (req, res) => {
+  const origen = await one('SELECT * FROM tipos_entrada WHERE id = $1', [req.params.id]);
+  const destino = await one('SELECT * FROM tipos_entrada WHERE id = $1', [Number(req.body.destino_id) || 0]);
+  if (!origen || !destino) return bad(res, 'Tipo inexistente', 404);
+  if (origen.id === destino.id) return bad(res, 'Elegí un tipo distinto');
+  const movidos = (await query('UPDATE invitados SET tipo = $1, actualizado = now() WHERE tipo = $2 RETURNING id', [destino.nombre, origen.nombre])).length;
+  await log(req, 'tipo_entrada.reasignar', `${movidos} invitados de ${origen.nombre} a ${destino.nombre}`);
+  res.json({ movidos });
+});
+
+r.delete('/tipos/:id', can('invitados.gestionar'), async (req, res) => {
+  const tipo = await one('SELECT * FROM tipos_entrada WHERE id = $1', [req.params.id]);
+  if (!tipo) return bad(res, 'Tipo inexistente', 404);
+  const { n } = await one('SELECT COUNT(*)::int AS n FROM invitados WHERE tipo = $1', [tipo.nombre]);
+  if (n) return bad(res, `Tiene ${n} invitado(s) asignados: reasignalos a otro tipo antes de eliminarlo`, 409);
+  const { quedan } = await one('SELECT COUNT(*)::int AS quedan FROM tipos_entrada');
+  if (quedan <= 1) return bad(res, 'Tiene que quedar al menos un tipo de entrada');
+  await query('DELETE FROM tipos_entrada WHERE id = $1', [tipo.id]);
+  await log(req, 'tipo_entrada.eliminar', tipo.nombre);
+  res.json({ ok: true });
+});
+
+r.get('/escaneos', can('invitados.ver'), async (req, res) => {
+  const ev = await eventoPedido(req, res);
+  if (!ev) return;
+  res.json(
+    await query(
+      `SELECT e.id, e.resultado, e.detalle, e.codigo, e.puerta, e.metodo, e.offline, e.momento,
+              u.nombre AS usuario, i.apellido, i.nombre, i.dni, i.tipo
+       FROM escaneos e
+       LEFT JOIN usuarios u ON u.id = e.usuario_id
+       LEFT JOIN invitados i ON i.id = e.invitado_id
+       WHERE e.evento_id = $1
+       ORDER BY e.momento DESC, e.id DESC LIMIT 3000`,
+      [ev.id],
+    ),
+  );
+});
+
+// ───────── Puerta (siempre dentro de un evento) ─────────
+
+const metodoValido = (m) => (['camara', 'lector', 'manual'].includes(m) ? m : 'camara');
+
+r.post('/puerta/escanear', can('puerta.escanear'), async (req, res) => {
+  const ev = await eventoPedido(req, res);
+  if (!ev) return;
+  const puerta = txt(req.body.puerta, 60) || 'Sin puerta';
+  if (req.body.id) {
+    return res.json(await registrarIngreso(req, { ev, id: Number(req.body.id) || 0, puerta, metodo: 'manual' }));
+  }
+  const leido = String(req.body.token ?? '');
+  res.json(await registrarIngreso(req, { ev, token: extraerToken(leido), codigo: leido, puerta, metodo: metodoValido(req.body.metodo) }));
+});
+
+// Búsqueda manual en la puerta (si el QR no se puede leer), sólo entre los invitados del evento.
+r.get('/puerta/buscar', can('puerta.escanear'), async (req, res) => {
+  const ev = await eventoPedido(req, res);
+  if (!ev) return;
+  const q = txt(req.query.q, 60);
+  if (q.length < 2) return res.json([]);
+  const dni = soloDigitos(q);
+  // Sin acentos de ambos lados: "lopez" encuentra "López".
+  const sinAcentos = q.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const filas = await query(
+    `${SEL_INV}
+     WHERE i.evento_id = $1
+       AND (translate(lower(i.apellido || ' ' || i.nombre || ' ' || i.nombre || ' ' || i.apellido),
+                      'áàäâéèëêíìïîóòöôúùüûñç', 'aaaaeeeeiiiioooouuuunc') LIKE $2
+            ${dni.length >= 3 ? 'OR i.dni LIKE $3' : ''})
+     ORDER BY i.apellido, i.nombre LIMIT 20`,
+    dni.length >= 3 ? [ev.id, `%${sinAcentos}%`, `%${dni}%`] : [ev.id, `%${sinAcentos}%`],
+  );
+  const colores = await coloresTipos();
+  res.json(filas.map(({ email, telefono, ...f }) => ({ ...f, tipo_color: colores[f.tipo] || '#64748b' })));
+});
+
+// Lista del evento para trabajar sin conexión. En lugar del token va su hash SHA-256: alcanza para validar
+// lo que lee la cámara, pero si el celular se pierde no permite fabricar entradas.
+r.get('/puerta/offline', can('puerta.escanear'), async (req, res) => {
+  const ev = await eventoPedido(req, res);
+  if (!ev) return;
+  const filas = await query('SELECT * FROM invitados WHERE evento_id = $1', [ev.id]);
+  const colores = await coloresTipos();
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    evento_id: ev.id,
+    generado: new Date().toISOString(),
+    ventana: ventanaDe(ev),
+    invitados: filas.map((i) => ({
+      h: hashToken(i.token),
+      ...publico(i, colores),
+      anulado: i.anulado,
+      ingreso: i.ingreso,
+      ingreso_puerta: i.ingreso_puerta,
+    })),
+  });
+});
+
+// Sube los ingresos registrados sin conexión. Cada uno pasa por la misma validación atómica;
+// si otra puerta ya lo había dejado pasar, queda como "conflicto" en el historial.
+r.post('/puerta/sincronizar', can('puerta.escanear'), async (req, res) => {
+  const registros = (Array.isArray(req.body.registros) ? req.body.registros : []).slice(0, 1000);
+  const resultados = [];
+  const eventos = {};
+  for (const it of registros) {
+    const localId = txt(it.local_id, 64);
+    if (!localId) continue;
+    const previo = await one('SELECT resultado, detalle FROM escaneos WHERE local_id = $1', [localId]);
+    if (previo) {
+      resultados.push({ local_id: localId, ...previo, repetido: true });
+      continue;
+    }
+    const ev = (eventos[it.evento_id] ??= await leerEvento(it.evento_id));
+    if (!ev) {
+      resultados.push({ local_id: localId, resultado: 'invalido', detalle: 'El evento ya no existe' });
+      continue;
+    }
+    // La hora la pone el celular: se acota a las últimas 72 h y nunca en el futuro.
+    const t = Date.parse(it.momento);
+    const momento = Number.isNaN(t) ? new Date() : new Date(Math.min(Date.now(), Math.max(t, Date.now() - 72 * 36e5)));
+    const r2 = await registrarIngreso(req, {
+      ev,
+      token: it.token ? extraerToken(it.token) : null,
+      id: it.token ? null : Number(it.id) || 0,
+      codigo: it.token || '',
+      puerta: txt(it.puerta, 60) || 'Sin puerta',
+      metodo: metodoValido(it.metodo),
+      momento,
+      offline: true,
+      localId,
+    });
+    resultados.push({ local_id: localId, resultado: r2.resultado, detalle: r2.detalle, invitado: r2.invitado, ingreso: r2.ingreso });
+  }
+  res.json({ resultados });
+});
+
+export default r;

@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guía de entradas QR</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: guía de referencia para jefes, supervisores y operadores de puerta
+   IDEA el recorrido de una entrada, de la carga a la puerta, como una línea con estaciones
+   PICTURE la línea de 6 estaciones en la portada, y una puerta simulada para practicar
+   COLOUR ground blanco / navy de noche, navy #0f172a de la app, verde válido, rojo rechazo, ámbar VIP
+   TYPE Figtree 800 + Figtree
+   LAYOUT portada: título, la respuesta clave y la línea a todo el ancho; luego pasos con texto al lado de su captura; en el teléfono todo en una columna */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1120);--ink:light-dark(#111827,#e5e7eb);--muted:light-dark(#4b5563,#9ca3af);--line:light-dark(#e5e7eb,#1f2a44);--soft:light-dark(#f3f4f6,#111a2e);--navy:#0f172a;--ok:#16a34a;--bad:#b91c1c;--vip:#d97706;--blue:light-dark(#1d4ed8,#60a5fa);--staff:#2563eb}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Figtree,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-weight:800;line-height:1.08;letter-spacing:-.02em;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,5vw,52px)}
+h2{font-size:clamp(26px,3.2vw,34px);margin-bottom:10px}
+h3{font-size:19px;margin:22px 0 6px}
+p{margin:0 0 12px;max-width:68ch}
+a{color:var(--blue)}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+.hero{background:var(--navy);color:#f1f5f9}
+.hero p{color:#cbd5e1;font-size:18px}
+.lead{max-width:62ch;margin-top:14px}
+.route{position:relative;margin-top:34px;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.route::before{content:"";position:absolute;left:8%;right:8%;top:27px;height:8px;border-radius:8px;background:linear-gradient(90deg,#3b82f6,#a855f7 40%,#d97706 70%,#16a34a)}
+.stop{position:relative;text-decoration:none;color:#f1f5f9;display:grid;justify-items:center;text-align:center;gap:8px;padding:0 2px}
+.stop i{width:62px;height:62px;border-radius:50%;background:#0b1220;border:7px solid #f1f5f9;display:grid;place-items:center;font-style:normal;font-weight:800;font-size:20px;transition:transform .2s}
+.stop:hover i,.stop:focus-visible i{transform:scale(1.08)}
+.stop b{font-size:15px;line-height:1.2}
+.stop small{color:#94a3b8;font-size:13px;line-height:1.3}
+.key{margin-top:30px;background:#16233f;border-radius:14px;padding:18px 20px;display:grid;grid-template-columns:auto 1fr;gap:6px 16px;align-items:start}
+.key strong{font-size:18px;color:#fff}
+.key p{margin:0;color:#cbd5e1;font-size:16px}
+.key .tag{grid-row:span 2;background:#facc15;color:#111827;font-weight:800;border-radius:10px;padding:6px 10px;font-size:14px}
+.nav{display:flex;gap:6px;padding:10px max(5vw,16px);border-bottom:1px solid var(--line);background:var(--bg);overflow-x:auto;scrollbar-width:none}
+.nav a{flex:none;text-decoration:none;color:var(--ink);font-weight:600;font-size:14px;padding:8px 12px;border-radius:999px;background:var(--soft)}
+@media(min-width:900px){.nav{position:sticky;top:0;z-index:5}}
+.step{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:clamp(20px,4vw,48px);align-items:start;border-top:1px solid var(--line)}
+.step.flip{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+.step.flip .txt{order:2}
+.num{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--navy);color:#fff;font-weight:800;margin-bottom:12px}
+:root[data-theme=dark] .num{background:#1e3a8a}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .num{background:#1e3a8a}}
+ol,ul{padding-left:22px;margin:0 0 12px}
+li{margin:4px 0}
+figure{margin:0}
+figure img{display:block;width:100%;height:auto;border-radius:12px;border:1px solid var(--line);box-shadow:0 10px 30px rgba(15,23,42,.12);background:#fff}
+figcaption{font-size:14px;color:var(--muted);margin-top:8px}
+.shots{display:grid;gap:18px}
+.phones{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.phones img{border-radius:18px}
+.pill{display:inline-block;font-size:13px;font-weight:800;padding:1px 8px;border-radius:7px;color:#fff;white-space:nowrap}
+.note{background:var(--soft);border-radius:12px;padding:14px 16px;margin:14px 0;font-size:15px}
+.note b{display:block;margin-bottom:2px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:13px;color:var(--muted);font-weight:600}
+td:first-child{font-weight:600}
+code{font-size:14px;background:var(--soft);padding:1px 6px;border-radius:6px;overflow-wrap:anywhere}
+.res{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+/* Demo de la puerta */
+.demo{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,360px);gap:28px;align-items:start;margin-top:18px}
+.tickets{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.tk{display:grid;grid-template-columns:52px 1fr;gap:10px;align-items:center;text-align:left;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:12px;padding:10px;cursor:pointer;font:inherit;min-height:72px}
+.tk:hover,.tk:focus-visible{border-color:var(--blue);outline:none}
+.tk svg{width:52px;height:52px;background:#fff;border-radius:6px}
+.tk b{display:block;font-size:15px;line-height:1.2}
+.tk small{color:var(--muted);font-size:13px}
+.ctrl{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.btn{font:inherit;font-weight:700;font-size:15px;border:0;border-radius:10px;padding:10px 14px;min-height:44px;cursor:pointer;background:var(--soft);color:var(--ink)}
+.btn.on{background:var(--bad);color:#fff}
+.btn:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.phone{background:#05080f;color:#f1f5f9;border-radius:30px;padding:16px 14px 18px;border:6px solid #1e293b;display:grid;gap:10px;box-shadow:0 20px 50px rgba(2,6,23,.35)}
+.ph-top{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:700}
+.ph-red{font-size:13px;padding:5px 10px;border-radius:999px;white-space:nowrap}
+.ph-red.on{background:rgba(34,197,94,.15);color:#4ade80}
+.ph-red.off{background:rgba(248,113,113,.18);color:#fca5a5}
+.ph-cont{font-size:14px;color:#cbd5e1;text-align:center}
+.ph-res{border-radius:16px;padding:16px 12px;text-align:center;min-height:150px;display:grid;align-content:center;gap:4px;background:#111827;color:#94a3b8;transition:background .2s}
+.ph-res.verde{background:#15803d;color:#fff}
+.ph-res.rojo{background:#b91c1c;color:#fff}
+.ph-tit{font-size:21px;font-weight:800}
+.ph-nom{font-size:19px;font-weight:800}
+.ph-det{font-size:14px}
+.ph-sync{font-size:13px;color:#fcd34d;min-height:20px}
+.ph-sync.conf{color:#fde68a;background:rgba(251,191,36,.12);border-radius:10px;padding:8px}
+.check li{list-style:none;margin-left:-22px;display:flex;gap:10px;align-items:flex-start;padding:6px 0}
+.check input{width:20px;height:20px;margin-top:3px;flex:none}
+footer{border-top:1px solid var(--line);color:var(--muted);font-size:14px}
+@media(prefers-reduced-motion:reduce){.stop i,.ph-res{transition:none}}
+@media(max-width:860px){.step,.step.flip,.demo{grid-template-columns:minmax(0,1fr)}.step.flip .txt{order:0}}
+@media(max-width:700px){.route{grid-template-columns:minmax(0,1fr);gap:14px}.route::before{left:30px;right:auto;top:20px;bottom:20px;width:8px;height:auto;background:linear-gradient(#3b82f6,#a855f7 40%,#d97706 70%,#16a34a)}.stop{grid-template-columns:62px 1fr;justify-items:start;text-align:left;align-items:center;column-gap:14px}.stop small{grid-column:2}.stop b{grid-column:2;grid-row:1;align-self:end}.stop i{grid-row:span 2}.key{grid-template-columns:1fr}.key .tag{grid-row:auto;justify-self:start}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:8px 6px}.phones{grid-template-columns:repeat(2,minmax(0,1fr))}.phones figure:last-child{display:none}}
+</style>
+</head>
+<body>
+
+<header class="band hero">
+  <div class="wrap">
+    <h1>Entradas con QR: guía de uso</h1>
+    <p class="lead">Cada evento tiene su lista de invitados y cada invitado su QR único. En la puerta se escanea: verde entra con todo su grupo, rojo no pasa. Todo queda registrado, incluso si se corta la señal.</p>
+    <nav class="route" aria-label="Pasos">
+      <a class="stop" href="#preparar"><i>1</i><b>Crear el evento</b><small>Fechas, lugar y puertas</small></a>
+      <a class="stop" href="#cargar"><i>2</i><b>Cargar sus invitados</b><small>Uno por uno, Excel o de otro evento</small></a>
+      <a class="stop" href="#enviar"><i>3</i><b>Enviar el QR</b><small>WhatsApp, enlace o PDF</small></a>
+      <a class="stop" href="#equipo"><i>4</i><b>Preparar la puerta</b><small>Usuarios y celulares</small></a>
+      <a class="stop" href="#puerta"><i>5</i><b>Día del evento</b><small>Escanear y dejar pasar</small></a>
+      <a class="stop" href="#cierre"><i>6</i><b>Seguimiento y cierre</b><small>Panel, Excel y archivo</small></a>
+    </nav>
+    <div class="key">
+      <span class="tag">Importante</span>
+      <strong>Cada invitado pertenece a un evento: elegí el evento arriba y todo lo que hagas es sobre él.</strong>
+      <p>Lista, carga, importación, entradas, historial y puerta trabajan siempre sobre el evento elegido, así las listas no se mezclan. Una misma persona puede estar en varios eventos, cada vez con su propio QR. La asignación de personal de seguridad a turnos es otra cosa y se hace en <b>Horarios</b>.</p>
+    </div>
+  </div>
+</header>
+
+<div class="nav" role="navigation" aria-label="Secciones">
+  <a href="#preparar">1. Evento</a><a href="#cargar">2. Cargar</a><a href="#enviar">3. Enviar</a><a href="#equipo">4. Puerta</a><a href="#puerta">5. Día del evento</a><a href="#demo">Demo</a><a href="#cierre">6. Cierre</a><a href="#casos">Casos frecuentes</a><a href="#checklist">Checklist</a><a href="#roles">Roles</a>
+</div>
+
+<main>
+<section class="band" id="preparar"><div class="wrap step">
+  <div class="txt">
+    <span class="num">1</span>
+    <h2>Crear el evento</h2>
+    <p>Lo hace un administrador o jefe en <b>Invitados → Eventos → + Nuevo evento</b>. Cada evento tiene:</p>
+    <ul>
+      <li><b>Nombre</b> (por ejemplo “Mendotaku · Sábado”) y <b>lugar</b>. Aparecen en las entradas y en el mensaje.</li>
+      <li><b>QR válidos desde / hasta:</b> fuera de ese rango la puerta da rojo “Fuera de horario”. Vacío = sin límite.</li>
+      <li><b>Puertas:</b> una por línea. El operador elige la suya y queda registrada en cada ingreso.</li>
+      <li><b>Mensaje de WhatsApp:</b> acepta {nombre}, {evento}, {enlace}, {tipo}, {mesa} y {acompanantes}.</li>
+    </ul>
+    <p>Después elegí el evento en el selector de arriba, al lado de “Invitados”: la pantalla muestra su estado, fechas, lugar y puertas. Con <b>Ver invitados</b> desde la lista de eventos también se cambia.</p>
+    <h3>Tipos de entrada</h3>
+    <p>General, VIP, Staff, Prensa… son comunes a todos los eventos. Cada uno tiene su color, que se ve en la lista, en la puerta y en la entrada impresa. Si renombrás un tipo se actualizan sus invitados; para eliminar uno con invitados primero hay que reasignarlos (la pantalla lo ofrece en un paso).</p>
+  </div>
+  <div class="shots">
+    <figure><img src="img/eventos.jpg" width="800" height="544" alt="Pestaña Eventos con dos eventos, sus fechas, lugar, puertas e invitados" loading="lazy"><figcaption>Eventos: cada uno con sus fechas, lugar, puertas e invitados.</figcaption></figure>
+    <figure><img src="img/tipos.jpg" width="800" height="544" alt="Pestaña Tipos de entrada con General, VIP, Staff y Prensa" loading="lazy"><figcaption>Tipos de entrada con su color y cuántos invitados tiene cada uno.</figcaption></figure>
+  </div>
+</div></section>
+
+<section class="band" id="cargar"><div class="wrap step flip">
+  <div class="txt">
+    <span class="num">2</span>
+    <h2>Cargar los invitados del evento</h2>
+    <p>Los invitados se cargan <b>en el evento elegido arriba</b> y cada uno recibe su QR automáticamente. El DNI no se puede repetir dentro del evento, pero sí en otro evento.</p>
+    <h3>Uno por uno</h3>
+    <p><b>+ Nuevo invitado</b>. Obligatorios: nombre, apellido y DNI (no se puede repetir). Los acompañantes entran juntos con el mismo QR. Las observaciones se muestran en la puerta al escanear (por ejemplo “silla de ruedas”).</p>
+    <h3>Con Excel o CSV</h3>
+    <ol>
+      <li><b>Importar → Descargar plantilla</b> y completala (la columna Tipo trae una lista desplegable).</li>
+      <li>Elegí el archivo. Antes de guardar, la pantalla muestra cuántas filas están bien, cuáles son duplicadas y cuáles tienen errores.</li>
+      <li><b>Importar</b>: entran sólo las filas válidas; las demás se informan para corregirlas.</li>
+    </ol>
+    <h3>Desde otro evento</h3>
+    <p>En <b>Eventos</b>, <b>Traer invitados de…</b> copia los invitados de otro evento (por ejemplo, la misma lista para el segundo día). Cada copia recibe un QR nuevo, así que hay que enviárselo. Para pasar a una sola persona de evento: <b>Editar → Evento</b>, mientras no haya ingresado.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Columna</th><th>Ejemplo</th><th>Nota</th></tr></thead>
+      <tbody>
+        <tr><td>Nombre, Apellido</td><td>Ana · López</td><td>Obligatorias</td></tr>
+        <tr><td>DNI</td><td>30.111.222</td><td>Obligatoria, única; acepta puntos</td></tr>
+        <tr><td>Tipo</td><td>VIP</td><td>Tiene que existir en Tipos de entrada</td></tr>
+        <tr><td>Mesa, Acompañantes</td><td>5 · 2</td><td>Opcionales</td></tr>
+        <tr><td>Teléfono, Email</td><td>2614445566</td><td>Teléfono con característica para WhatsApp</td></tr>
+        <tr><td>Observaciones</td><td>Silla de ruedas</td><td>Se ve en la puerta</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+  <div class="shots">
+    <figure><img src="img/evento-elegido.jpg" width="800" height="544" alt="Pantalla de invitados con el selector de evento y los datos del evento elegido" loading="lazy"><figcaption>El evento elegido arriba: todo lo de abajo es de ese evento.</figcaption></figure>
+    <figure><img src="img/nuevo.jpg" width="800" height="544" alt="Formulario de nuevo invitado" loading="lazy"><figcaption>Alta individual.</figcaption></figure>
+    <figure><img src="img/importar.jpg" width="800" height="544" alt="Importación con 3 filas listas, 1 duplicada y 1 con error" loading="lazy"><figcaption>La importación avisa duplicados y errores antes de guardar.</figcaption></figure>
+  </div>
+</div></section>
+
+<section class="band" id="enviar"><div class="wrap step">
+  <div class="txt">
+    <span class="num">3</span>
+    <h2>Enviar el QR a cada invitado</h2>
+    <p>En la lista, botón <b>QR</b> del invitado:</p>
+    <ul>
+      <li><b>WhatsApp:</b> abre el chat con el mensaje ya escrito y su enlace personal. Lo envía quien opera.</li>
+      <li><b>Copiar enlace:</b> para mandarlo por mail u otra vía. El invitado ve su entrada con el QR y puede guardarla como imagen.</li>
+      <li><b>Descargar PNG o PDF</b> de esa entrada.</li>
+    </ul>
+    <p>El mensaje y la entrada llevan el nombre, el lugar y las fechas de su evento. Para muchas a la vez: <b>Entradas PDF</b> arriba de la lista genera un PDF con una entrada por página, respetando los filtros (por ejemplo, sólo VIP).</p>
+    <div class="note"><b>El QR no tiene datos personales.</b>Lleva sólo un código aleatorio imposible de adivinar. Si una entrada se filtra o se pierde, <b>Regenerar QR</b> crea uno nuevo y el anterior deja de servir (también el enlace ya enviado).</div>
+  </div>
+  <div class="shots">
+    <figure><img src="img/qr.jpg" width="800" height="544" alt="Ventana del QR con enlace, WhatsApp, PNG y PDF" loading="lazy"><figcaption>Ventana del QR de un invitado.</figcaption></figure>
+    <div class="phones" style="grid-template-columns:minmax(0,220px)"><figure><img src="img/entrada.jpg" width="750" height="1624" alt="Entrada pública del invitado en el celular con el QR" loading="lazy"><figcaption>Lo que ve el invitado al abrir su enlace.</figcaption></figure></div>
+  </div>
+</div></section>
+
+<section class="band" id="equipo"><div class="wrap step flip">
+  <div class="txt">
+    <span class="num">4</span>
+    <h2>Preparar la puerta</h2>
+    <ol>
+      <li><b>Usuarios → + Nuevo usuario</b> para cada persona de la puerta, con el rol <b>Operador de puerta</b>: sólo ve la pantalla de escaneo.</li>
+      <li>En su celular, abrir la dirección de la app (Chrome o Safari), ingresar y, si quiere, <b>Agregar a pantalla de inicio</b>.</li>
+      <li>Elegir <b>el evento</b> (los archivados no aparecen) y <b>su puerta</b>, y tocar <b>Activar cámara</b> (el navegador pide permiso la primera vez).</li>
+      <li>Abrir la pantalla <b>con señal antes de empezar</b>: así el celular descarga la lista para trabajar sin conexión.</li>
+    </ol>
+    <p>También sirve un <b>lector QR USB o Bluetooth</b>: se conecta y escanea directo, sin tocar nada en la pantalla.</p>
+  </div>
+  <div class="phones" style="grid-template-columns:minmax(0,240px)">
+    <figure><img src="img/puerta-listo.jpg" width="750" height="1624" alt="Pantalla de la puerta lista para escanear" loading="lazy"><figcaption>Pantalla de la puerta: puerta elegida, estado de la señal y contador del evento. Arriba de todo se elige el evento.</figcaption></figure>
+  </div>
+</div></section>
+
+<section class="band" id="puerta"><div class="wrap">
+  <span class="num">5</span>
+  <h2>Día del evento: escanear y dejar pasar</h2>
+  <p>El celular valida cada código contra el servidor en menos de un segundo, suena y vibra. Si dos puertas leen el mismo QR a la vez, sólo una registra el ingreso.</p>
+  <div class="step" style="border:0;padding:0;margin-top:10px">
+    <div class="txt">
+      <div class="scroll"><table>
+        <thead><tr><th>Pantalla</th><th>Qué significa</th><th>Qué hacer</th></tr></thead>
+        <tbody>
+          <tr><td><span class="res" style="background:var(--ok)"></span>Ingreso válido</td><td>Primer ingreso: queda registrado con hora, puerta y usuario.</td><td>Dejar pasar al titular y a sus acompañantes (indica cuántas personas).</td></tr>
+          <tr><td><span class="res" style="background:var(--bad)"></span>Ya utilizado</td><td>Ese QR ya entró. Muestra cuándo, por qué puerta y quién lo registró.</td><td>No dejar pasar. Si es un error, que un jefe revierta el ingreso.</td></tr>
+          <tr><td><span class="res" style="background:var(--bad)"></span>Código inválido</td><td>No existe o fue reemplazado por uno regenerado.</td><td>Buscar a la persona a mano por DNI.</td></tr>
+          <tr><td><span class="res" style="background:var(--bad)"></span>Entrada de otro evento</td><td>El QR es de otro evento (dice cuál). No se muestran los datos de la persona.</td><td>No dejar pasar; revisar que en el celular esté elegido el evento correcto.</td></tr>
+          <tr><td><span class="res" style="background:var(--bad)"></span>Entrada anulada</td><td>Fue dada de baja.</td><td>No dejar pasar; consultar a un jefe.</td></tr>
+          <tr><td><span class="res" style="background:var(--bad)"></span>Fuera de horario</td><td>Fuera de las fechas de validez del evento.</td><td>Revisar las fechas del evento.</td></tr>
+        </tbody>
+      </table></div>
+      <h3>Si el QR no se lee</h3>
+      <p>Escribí DNI o apellido en <b>“¿No se puede leer?”</b> y tocá <b>Registrar ingreso</b>. Busca sólo entre los invitados del evento elegido, sin importar acentos.</p>
+      <h3>Si se corta la señal</h3>
+      <p>La pantalla pasa a <b>Sin conexión</b> y sigue validando con la lista guardada en el celular. Los ingresos quedan en cola y se suben solos al volver la señal. Si mientras tanto otra puerta ya había dejado pasar a la misma persona, aparece un aviso de <b>conflicto</b> y queda en el historial.</p>
+    </div>
+    <div class="phones" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+      <figure><img src="img/puerta-verde.jpg" width="469" height="1015" alt="Resultado verde: ingreso válido de un grupo de 2 personas" loading="lazy"><figcaption>Verde: entra el grupo.</figcaption></figure>
+      <figure><img src="img/puerta-rojo.jpg" width="469" height="1015" alt="Resultado rojo: entrada ya utilizada" loading="lazy"><figcaption>Rojo: ya utilizado.</figcaption></figure>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="demo" style="background:var(--soft)"><div class="wrap">
+  <h2>Probá la puerta acá</h2>
+  <p>Tocá una entrada para “escanearla”. Cortá la señal, escaneá y después volvé a conectar para ver la sincronización. Los datos son de ejemplo.</p>
+  <div class="demo">
+    <div>
+      <div class="tickets" id="tickets"></div>
+      <div class="ctrl">
+        <button class="btn" id="bRed" type="button">Cortar la señal</button>
+        <button class="btn" id="bOtra" type="button">Puerta 2 deja pasar a Lucía</button>
+        <button class="btn" id="bReset" type="button">Reiniciar</button>
+      </div>
+      <p style="margin-top:12px;font-size:15px;color:var(--muted)">Para ver un conflicto: cortá la señal, escaneá a Lucía, tocá “Puerta 2 deja pasar a Lucía” y volvé a conectar.</p>
+    </div>
+    <div class="phone" aria-live="polite">
+      <div class="ph-top"><span>Mendotaku · Puerta principal</span><span class="ph-red on" id="pRed">● En línea</span></div>
+      <div class="ph-cont" id="pCont"></div>
+      <div class="ph-res" id="pRes"><div class="ph-tit">Listo para escanear</div><div class="ph-det">Elegí una entrada de la izquierda.</div></div>
+      <div class="ph-sync" id="pSync"></div>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="cierre"><div class="wrap step">
+  <div class="txt">
+    <span class="num">6</span>
+    <h2>Seguimiento y cierre</h2>
+    <ul>
+      <li><b>Panel en vivo</b> del evento elegido (pestaña Invitados): invitados, ingresados, pendientes y anulados, también contando acompañantes. Se actualiza solo.</li>
+      <li><b>Filtros</b> por estado, tipo, mesa y puerta; <b>Excel</b> exporta lo filtrado.</li>
+      <li><b>Historial de escaneos:</b> cada lectura, también las rechazadas y los conflictos sin conexión, con su usuario y puerta. Exportable a Excel.</li>
+      <li><b>Correcciones:</b> Revertir ingreso (vuelve a pendiente), Anular / Reactivar, Regenerar QR. Todo queda en Actividad.</li>
+      <li><b>Al terminar:</b> exportá lo que necesites y <b>archivá</b> el evento: sale de la puerta pero conserva todo para consultar. <b>Eliminar</b> borra el evento con sus invitados, QR e historial (pide escribir el nombre para confirmar).</li>
+    </ul>
+  </div>
+  <figure><img src="img/historial.jpg" width="800" height="544" alt="Historial de escaneos con resultados válidos, ya utilizado, inválido y anulado" loading="lazy"><figcaption>Historial de escaneos, con los rechazos incluidos.</figcaption></figure>
+</div></section>
+
+<section class="band" id="casos" style="border-top:1px solid var(--line)"><div class="wrap">
+  <h2>Casos frecuentes</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Situación</th><th>Qué hacer</th></tr></thead>
+    <tbody>
+      <tr><td>El invitado perdió el mensaje</td><td>Botón QR → WhatsApp o Copiar enlace otra vez. El QR sigue siendo el mismo.</td></tr>
+      <tr><td>La entrada le llegó a otra persona</td><td>Regenerar QR y mandar el nuevo: el anterior deja de servir.</td></tr>
+      <tr><td>Llega sin celular o con la pantalla rota</td><td>En la puerta, buscar por DNI y Registrar ingreso.</td></tr>
+      <tr><td>Se registró a alguien por error</td><td>Un jefe usa Revertir ingreso en la lista de invitados.</td></tr>
+      <tr><td>Viene con más acompañantes de los cargados</td><td>Un jefe edita el invitado y cambia Acompañantes. El QR no cambia.</td></tr>
+      <tr><td>La misma lista va a dos eventos</td><td>En el segundo evento: Eventos → Traer invitados de…, y enviar los QR nuevos.</td></tr>
+      <tr><td>Cargaron a alguien en el evento equivocado</td><td>Editar → Evento, si todavía no ingresó. Su QR no cambia.</td></tr>
+      <tr><td>En la puerta sale “Entrada de otro evento”</td><td>Revisar el evento elegido en ese celular. Si está bien, la persona trajo la entrada de otro día o evento.</td></tr>
+      <tr><td>No se debe dejar pasar a alguien</td><td>Anular su entrada: en la puerta dará rojo.</td></tr>
+      <tr><td>Se corta internet en el lugar</td><td>Seguir escaneando; al volver la señal se sincroniza solo. Revisar el aviso de conflictos.</td></tr>
+      <tr><td>La cámara no arranca</td><td>Dar permiso de cámara desde el candado de la barra de direcciones, o usar la búsqueda manual o un lector USB.</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section class="band" id="checklist" style="background:var(--soft)"><div class="wrap">
+  <h2>Checklist del día del evento</h2>
+  <ul class="check" id="check">
+    <li><input type="checkbox" id="c1"><label for="c1">Evento creado, con fechas de validez, lugar y puertas revisados.</label></li>
+    <li><input type="checkbox" id="c2"><label for="c2">Todos los invitados cargados y con su QR enviado.</label></li>
+    <li><input type="checkbox" id="c3"><label for="c3">Un usuario Operador de puerta por persona, con contraseña probada.</label></li>
+    <li><input type="checkbox" id="c4"><label for="c4">En cada celular, el evento y la puerta correctos elegidos, y la pantalla abierta con señal un rato antes para bajar la lista sin conexión.</label></li>
+    <li><input type="checkbox" id="c5"><label for="c5">Permiso de cámara dado y una entrada de prueba escaneada (después, Revertir ingreso).</label></li>
+    <li><input type="checkbox" id="c6"><label for="c6">Celulares cargados y brillo alto; linterna a mano si hay poca luz.</label></li>
+    <li><input type="checkbox" id="c7"><label for="c7">Ping a <code>/api/health</code> activo para que el servidor no se duerma.</label></li>
+  </ul>
+</div></section>
+
+<section class="band" id="roles"><div class="wrap">
+  <h2>Quién puede hacer qué</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Rol</th><th>Invitados y QR</th><th>Puerta</th><th>Eventos y tipos</th></tr></thead>
+    <tbody>
+      <tr><td>Administrador</td><td>Todo</td><td>Sí</td><td>Sí</td></tr>
+      <tr><td>Jefe</td><td>Todo</td><td>Sí</td><td>Sí</td></tr>
+      <tr><td>Operador de puerta</td><td>No</td><td>Sí (sólo esa pantalla)</td><td>No</td></tr>
+      <tr><td>Supervisor</td><td>No, salvo que se le agregue el permiso</td><td>Con <code>puerta.escanear</code></td><td>No</td></tr>
+    </tbody>
+  </table></div>
+  <p style="margin-top:12px">Los permisos se ajustan en <b>Roles y permisos</b>: <code>invitados.ver</code>, <code>invitados.gestionar</code> y <code>puerta.escanear</code>.</p>
+</div></section>
+</main>
+
+<footer class="band"><div class="wrap">Guía del sistema de asistencia · módulo de invitados con QR. Las capturas y la demo usan datos de ejemplo.</div></footer>
+
+<script>
+{
+  const GUESTS = [
+    { id: 'ana', nombre: 'López, Ana', tipo: 'VIP', color: '#d97706', mesa: '5', acomp: 2 },
+    { id: 'juan', nombre: 'Pérez, Juan', tipo: 'General', color: '#64748b', mesa: '', acomp: 0 },
+    { id: 'lucia', nombre: 'Gómez, Lucía', tipo: 'VIP', color: '#d97706', mesa: '5', acomp: 0 },
+    { id: 'sofia', nombre: 'Gil, Sofía', tipo: 'Staff', color: '#2563eb', mesa: '', acomp: 0, anulado: true },
+    { id: 'diego', nombre: 'Fernández, Diego', tipo: 'Prensa', color: '#7c3aed', mesa: '', acomp: 0 },
+    { id: 'otro', nombre: 'Torres, Ana', tipo: 'Entrada de “Gala de cierre”', otro: true },
+    { id: 'falso', nombre: 'Código desconocido', tipo: 'Captura de pantalla vieja', falso: true },
+  ];
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const hora = (d) => d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false });
+  let st;
+  const reset = () => { st = { online: true, ingresos: {}, cola: [], conflicto: '' }; };
+
+  // Mini QR decorativo: patrón pseudoaleatorio con los tres cuadros de esquina.
+  const miniQR = (seed) => {
+    let s = [...seed].reduce((a, c) => a * 31 + c.charCodeAt(0), 7) % 2147483647 || 1;
+    const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+    let r = '';
+    const fin = (x, y) => `<rect x="${x}" y="${y}" width="7" height="7"/><rect x="${x + 1}" y="${y + 1}" width="5" height="5" fill="#fff"/><rect x="${x + 2}" y="${y + 2}" width="3" height="3"/>`;
+    for (let y = 0; y < 21; y++) for (let x = 0; x < 21; x++) {
+      const esq = (x < 8 && y < 8) || (x > 12 && y < 8) || (x < 8 && y > 12);
+      if (!esq && rnd() > 0.52) r += `<rect x="${x}" y="${y}" width="1" height="1"/>`;
+    }
+    return `<svg viewBox="-1 -1 23 23" aria-hidden="true">${r}${fin(0, 0)}${fin(14, 0)}${fin(0, 14)}</svg>`;
+  };
+
+  const $ = (id) => document.getElementById(id);
+  $('tickets').innerHTML = GUESTS.map((g) => `<button class="tk" type="button" data-id="${g.id}">${miniQR(g.id)}<span><b>${esc(g.nombre)}</b><small>${g.falso || g.otro ? esc(g.tipo) : `<span class="pill" style="background:${g.color}">${esc(g.tipo)}</span>${g.acomp ? ` +${g.acomp}` : ''}${g.anulado ? ' · anulada' : ''}`}</small></span></button>`).join('');
+
+  const pintar = () => {
+    const validos = GUESTS.filter((g) => !g.falso && !g.otro && !g.anulado);
+    const n = validos.filter((g) => st.ingresos[g.id]).length;
+    $('pCont').textContent = `Ingresaron ${n} de ${validos.length} invitados`;
+    $('pRed').className = `ph-red ${st.online ? 'on' : 'off'}`;
+    $('pRed').textContent = st.online ? '● En línea' : '● Sin conexión';
+    $('bRed').textContent = st.online ? 'Cortar la señal' : 'Volver a conectar';
+    $('bRed').classList.toggle('on', !st.online);
+    const s = $('pSync');
+    s.className = `ph-sync${st.conflicto ? ' conf' : ''}`;
+    s.textContent = st.conflicto || (st.cola.length ? `⏳ ${st.cola.length} ingreso(s) sin conexión esperando señal` : '');
+  };
+
+  const mostrar = (ok, tit, g, det) => {
+    const r = $('pRes');
+    r.className = `ph-res ${ok ? 'verde' : 'rojo'}`;
+    r.innerHTML = `<div class="ph-tit">${tit}</div>${g && !g.falso ? `<div class="ph-nom">${esc(g.nombre)}</div><div class="ph-det"><span class="pill" style="background:${g.color}">${esc(g.tipo)}</span>${g.mesa ? ` · Mesa ${esc(g.mesa)}` : ''}</div>` : ''}${det ? `<div class="ph-det">${det}</div>` : ''}${st.online ? '' : '<div class="ph-det" style="opacity:.85">Validado sin conexión</div>'}`;
+  };
+
+  const escanear = (id) => {
+    const g = GUESTS.find((x) => x.id === id);
+    if (g.falso) return mostrar(false, '✖ CÓDIGO INVÁLIDO', null, 'El código no existe o fue reemplazado.');
+    if (g.otro) return mostrar(false, '✖ ENTRADA DE OTRO EVENTO', null, 'Es una entrada de “Gala de cierre”. No vale para este evento.');
+    if (g.anulado) return mostrar(false, '✖ ENTRADA ANULADA', g, 'La entrada fue dada de baja.');
+    const previo = st.ingresos[g.id];
+    if (previo) return mostrar(false, '✖ YA UTILIZADO', g, `Ingresó a las ${hora(previo.t)} por ${previo.puerta}`);
+    st.ingresos[g.id] = { t: new Date(), puerta: 'Puerta principal', local: !st.online };
+    if (!st.online) st.cola.push(g.id);
+    mostrar(true, '✔ INGRESO VÁLIDO', g, g.acomp ? `Ingresa el grupo: <b>${1 + g.acomp} personas</b>` : '');
+    pintar();
+  };
+
+  $('tickets').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-id]');
+    if (b) escanear(b.dataset.id);
+  });
+
+  // La otra puerta tiene señal: si Lucía ya entró por acá sin conexión, el servidor tendrá dos ingresos para ella.
+  let otraPuerta = false;
+  $('bOtra').addEventListener('click', () => {
+    otraPuerta = true;
+    // Si ya entró por acá con señal, la Puerta 2 recibiría "ya utilizado": no cambia nada.
+    if (!st.ingresos.lucia) st.ingresos.lucia = { t: new Date(), puerta: 'Puerta 2' };
+    $('bOtra').disabled = true;
+    $('bOtra').textContent = 'Puerta 2 ya registró a Lucía';
+    pintar();
+  });
+
+  $('bRed').addEventListener('click', () => {
+    st.online = !st.online;
+    if (st.online && st.cola.length) {
+      const conf = st.cola.filter((id) => id === 'lucia' && otraPuerta && st.ingresos.lucia.local);
+      st.conflicto = conf.length
+        ? '⚠ Conflicto: Gómez, Lucía ya había ingresado por Puerta 2. Queda registrado en el historial.'
+        : '';
+      st.cola = [];
+      const r = $('pRes');
+      r.className = 'ph-res';
+      r.innerHTML = `<div class="ph-tit">Sincronizado</div><div class="ph-det">Los ingresos sin conexión se subieron al servidor.</div>`;
+    }
+    pintar();
+  });
+
+  $('bReset').addEventListener('click', () => {
+    reset();
+    otraPuerta = false;
+    $('bOtra').disabled = false;
+    $('bOtra').textContent = 'Puerta 2 deja pasar a Lucía';
+    const r = $('pRes');
+    r.className = 'ph-res';
+    r.innerHTML = '<div class="ph-tit">Listo para escanear</div><div class="ph-det">Elegí una entrada de la izquierda.</div>';
+    pintar();
+  });
+
+  reset();
+  pintar();
+
+  // Checklist: se recuerda en este navegador.
+  const marcas = (() => { try { return JSON.parse(localStorage.getItem('guia-qr-check')) || {}; } catch { return {}; } })();
+  document.querySelectorAll('#check input').forEach((c) => {
+    c.checked = !!marcas[c.id];
+    c.addEventListener('change', () => {
+      marcas[c.id] = c.checked;
+      try { localStorage.setItem('guia-qr-check', JSON.stringify(marcas)); } catch { /* sin almacenamiento */ }
+    });
+  });
+}
+</script>
+</body>
+</html>

@@ -258,6 +258,7 @@ function salir() {
   S.token = null;
   S.user = null;
   store.set('asis_token', null);
+  store.set('asis_user', null);
   clearInterval(S.timer);
   render();
 }
@@ -283,15 +284,28 @@ const VISTAS = {
 
 async function render() {
   clearInterval(S.timer);
+  S.limpiar?.(); // la vista anterior libera lo suyo (por ejemplo, la cámara de la puerta)
+  S.limpiar = null;
+  // Enlace personal del invitado (/i/<token>): se ve sin iniciar sesión.
+  const pub = location.pathname.match(/^\/i\/([A-Za-z0-9_-]+)/);
+  if (pub) return vistaInvitacion(pub[1]);
   if (!S.token) return vistaLogin();
   try {
     S.user = await api('/auth/me'); // refresca permisos en cada cambio de pantalla
+    store.set('asis_user', JSON.stringify(S.user));
   } catch (e) {
+    // Sin conexión se arranca con el último usuario conocido, así la puerta sigue funcionando.
+    if (!S.user && e.offline) {
+      try { S.user = JSON.parse(store.get('asis_user')); } catch { /* sin datos guardados */ }
+    }
     if (!S.user) return e.offline ? ($('#app').innerHTML = `<div class="cargando">${esc(e.message)}. Reintentá en unos segundos.</div>`) : undefined;
   }
   const items = NAV.filter(([, , p]) => can(p));
   let ruta = location.hash.replace(/^#\/?/, '');
-  if (ruta !== 'cuenta' && !items.some(([r]) => r === ruta)) ruta = items[0]?.[0] || 'cuenta';
+  if (ruta !== 'cuenta' && !items.some(([r]) => r === ruta)) {
+    ruta = items[0]?.[0] || 'cuenta';
+    history.replaceState(null, '', `#/${ruta}`); // la dirección refleja la pantalla real, sin volver a renderizar
+  }
 
   const actual = ruta === 'cuenta' ? 'Mi contraseña' : items.find(([r]) => r === ruta)?.[1];
   $('#app').innerHTML = `
@@ -367,6 +381,7 @@ function vistaLogin() {
       S.token = r.token;
       S.user = r.user;
       store.set('asis_token', r.token);
+      store.set('asis_user', JSON.stringify(r.user));
       if (!location.hash) location.hash = '#/control'; // dispara render() por hashchange
       else render();
     } catch (ex) {
@@ -1648,6 +1663,10 @@ function vistaCuenta() {
 // ═════════════════════════ Arranque ═════════════════════════
 
 window.addEventListener('hashchange', render);
+// Service worker: guarda la app en el celular para que la puerta abra aunque no haya señal.
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
 fetch('/api/config')
   .then((r) => r.json())
   .then((c) => { S.evento = c.evento || S.evento; document.title = `Asistencia · ${S.evento}`; })

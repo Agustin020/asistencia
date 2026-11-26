@@ -19,6 +19,8 @@ El personal de seguridad no entra al sistema: lo usan jefes y supervisores.
 | **Usuarios** | ABM de usuarios del sistema, con rol, activo/inactivo y reseteo de contraseña. |
 | **Roles y permisos** | ABM de roles combinando permisos. Vienen creados *Administrador* (todo), *Jefe* y *Supervisor*. |
 | **Actividad** | Registro de quién hizo qué y cuándo (marcas, correcciones, altas, bajas, ingresos). |
+| **Invitados** | **Eventos** con sus fechas de validez de los QR, lugar, puertas y mensaje de WhatsApp (se pueden archivar o eliminar). Cada invitado pertenece a un evento: ABM, importación (Excel/CSV, valida duplicados y obligatorios), traer invitados de otro evento y mover de evento. Cada uno recibe un **QR único** (token aleatorio de 128 bits, sin datos personales) con enlace personal, botón de WhatsApp, PNG y PDF masivo con una entrada por página. Tipos de entrada con color, panel en vivo, historial de escaneos (incluidos los rechazados) y reportes Excel, todo por evento. Guía de uso en `docs/guia-qr`. |
+| **Puerta** | Se elige el evento y la puerta. Escaneo con la cámara del celular o con lectores USB/Bluetooth, y búsqueda manual. Verde = válido (entra todo el grupo), rojo = ya utilizado, inválido, de otro evento, anulado o fuera de horario. **Modo sin conexión**: descarga la lista (con el hash del token), registra en el celular y sincroniza al volver la señal; si otra puerta ya lo había dejado pasar, avisa el conflicto. |
 
 ### Permisos disponibles
 
@@ -33,6 +35,8 @@ El personal de seguridad no entra al sistema: lo usan jefes y supervisores.
 | `usuarios.gestionar` | ABM de usuarios |
 | `roles.gestionar` | ABM de roles (y asignar el rol Administrador) |
 | `auditoria.ver` | Ver el registro de actividad |
+| `invitados.ver` / `invitados.gestionar` | Ver el panel de invitados / ABM, importación, QR y ajustes |
+| `puerta.escanear` | Escanear QR y registrar ingresos (rol *Operador de puerta*) |
 
 Protecciones: no podés darte de baja ni cambiarte el rol a vos mismo, siempre queda al menos un
 Administrador activo, y no se puede borrar a alguien del padrón que ya tiene asistencias (se lo desactiva).
