@@ -143,7 +143,10 @@ CREATE INDEX IF NOT EXISTS escaneos_momento_idx ON escaneos(momento DESC);
 -- Bases creadas antes de que existieran los eventos.
 ALTER TABLE invitados ADD COLUMN IF NOT EXISTS evento_id INT REFERENCES eventos(id) ON DELETE CASCADE;
 ALTER TABLE escaneos ADD COLUMN IF NOT EXISTS evento_id INT REFERENCES eventos(id) ON DELETE CASCADE;
-CREATE UNIQUE INDEX IF NOT EXISTS invitados_evento_dni_uq ON invitados(evento_id, dni);
+-- En una lista simple el DNI es opcional: sólo se controla que no se repita cuando está cargado.
+CREATE UNIQUE INDEX IF NOT EXISTS invitados_evento_dni_parcial_uq ON invitados(evento_id, dni) WHERE dni <> '';
+-- Modo del evento: 'qr' (entradas con QR, tipos y escaneo) o 'simple' (lista para tildar en la puerta).
+ALTER TABLE eventos ADD COLUMN IF NOT EXISTS modo TEXT NOT NULL DEFAULT 'qr';
 CREATE INDEX IF NOT EXISTS escaneos_evento_idx ON escaneos(evento_id);
 -- Cliente de cada dato. Los usuarios sin cliente son administradores generales (ven todos).
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS cliente_id INT REFERENCES clientes(id) ON DELETE CASCADE;
@@ -280,6 +283,10 @@ const MIGRACIONES = {
     // El DNI y el nombre de tipo pasan a ser únicos dentro de cada cliente.
     await query('ALTER TABLE personal DROP CONSTRAINT IF EXISTS personal_dni_key');
     await query('ALTER TABLE tipos_entrada DROP CONSTRAINT IF EXISTS tipos_entrada_nombre_key');
+  },
+  // Listas simples: el índice de DNI único pasa a ignorar los DNI vacíos.
+  async lista_simple_v1() {
+    await query('DROP INDEX IF EXISTS invitados_evento_dni_uq');
   },
 };
 

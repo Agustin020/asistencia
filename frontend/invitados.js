@@ -220,12 +220,16 @@ function infoEvento(e) {
   const partes = [`<span class="b ${est.cls}">${est.txt}</span>`];
   const vig = textoVentana(e).replace(/^Válida /, 'Válido ');
   if (vig) partes.push(esc(vig));
+  if (e.modo === 'simple') partes.push('<b>Lista simple</b> (sin QR: en la puerta se tilda a cada invitado)');
   if (e.lugar) partes.push(`📍 ${esc(e.lugar)}`);
   partes.push(`Puertas: ${esc(e.puertas.join(', '))}`);
   return partes.join(' · ');
 }
 
 const eventoActual = () => S.inv.eventos.find((e) => e.id === S.inv.eventoId);
+const esSimple = () => eventoActual()?.modo === 'simple';
+// En una lista simple el nombre se muestra como lo cargaron (“Juan”, “Héctor Pizarro”); con QR, “Apellido, Nombre”.
+const nombreVisible = (i, simple = esSimple()) => (simple ? [i.nombre, i.apellido].filter(Boolean).join(' ') : `${i.apellido}, ${i.nombre}`);
 
 async function vistaInvitados() {
   const v = $('#view');
@@ -305,17 +309,18 @@ function descripcionFiltroInv() {
 async function tabListaInvitados() {
   const I = S.inv;
   const gestionar = can('invitados.gestionar');
+  const simple = esSimple();
   const cont = $('#iCont');
   cont.innerHTML = `
     <div class="kpis" id="iKpis"></div>
     <div class="pills small inv-estados" id="iEstados"></div>
     <div class="toolbar">
-      <input class="search" type="search" id="iQ" placeholder="Buscar por nombre, DNI o email…" value="${esc(I.q)}">
-      <select class="filtro" id="iTipo"></select><select class="filtro" id="iMesa"></select><select class="filtro" id="iPuerta"></select>
+      <input class="search" type="search" id="iQ" placeholder="${simple ? 'Buscar por nombre…' : 'Buscar por nombre, DNI o email…'}" value="${esc(I.q)}">
+      <select class="filtro" id="iTipo" ${simple ? 'hidden' : ''}></select><select class="filtro" id="iMesa"></select><select class="filtro" id="iPuerta"></select>
     </div>
     <div class="toolbar barra-acciones">
       <span class="contador" id="iCuenta"></span>
-      ${gestionar ? '<button class="btn sm" id="iPdf">📄 Entradas PDF</button>' : ''}
+      ${gestionar && !simple ? '<button class="btn sm" id="iPdf">📄 Entradas PDF</button>' : ''}
       <button class="btn sm" id="iExcel">📊 Excel</button>
     </div>
     <div class="cards" id="iLista"></div>`;
@@ -331,7 +336,7 @@ async function tabListaInvitados() {
   };
   $('#iLista').onclick = onClickInvitado;
   $('#iExcel').onclick = () => exportarInvitadosExcel().catch(toastError);
-  if (gestionar) $('#iPdf').onclick = () => exportarEntradasPdf().catch(toastError);
+  if (gestionar && !simple) $('#iPdf').onclick = () => exportarEntradasPdf().catch(toastError);
   S.timer = setInterval(async () => {
     if (document.hidden || document.querySelector('.overlay')) return;
     try {
@@ -369,9 +374,12 @@ function pintarInvitados() {
   opciones('#iTipo', 'Todos los tipos', I.lista.map((i) => i.tipo), I.tipo);
   opciones('#iMesa', 'Todas las mesas', I.lista.map((i) => i.mesa), I.mesa);
   opciones('#iPuerta', 'Todas las puertas', I.lista.map((i) => i.ingreso_puerta), I.puerta);
+  const simple = esSimple();
   const vis = invitadosFiltrados();
+  if (simple) vis.sort((a, b) => nombreVisible(a, true).localeCompare(nombreVisible(b, true), 'es'));
   $('#iCuenta').textContent = `${vis.length} de ${I.lista.length} invitados`;
   const gestionar = can('invitados.gestionar');
+  const marcar = simple && can('puerta.escanear');
   $('#iLista').innerHTML =
     vis
       .map((i) => {
@@ -382,23 +390,24 @@ function pintarInvitados() {
             : est === 'anulado'
               ? '<span class="b bad">Anulado</span>'
               : '<span class="b gray">Pendiente</span>';
-        const extra = [`DNI ${esc(i.dni)}`, i.telefono && esc(i.telefono), i.email && esc(i.email), i.ingreso_por && `Registró ${esc(i.ingreso_por)}`]
+        const extra = [i.dni && `DNI ${esc(i.dni)}`, i.telefono && esc(i.telefono), i.email && esc(i.email), i.ingreso_por && `Registró ${esc(i.ingreso_por)}`]
           .filter(Boolean)
           .join(' · ');
         return `<div class="card inv-${est}" data-id="${i.id}">
           <div class="main">
-            <div class="t">${esc(i.apellido)}, ${esc(i.nombre)} ${etiquetaTipo(i.tipo)}
+            <div class="t">${esc(nombreVisible(i, simple))} ${simple ? '' : etiquetaTipo(i.tipo)}
               ${i.mesa ? `<span class="b gray">Mesa ${esc(i.mesa)}</span>` : ''}
               ${i.acompanantes ? `<span class="b gray">+${i.acompanantes} acomp.</span>` : ''} ${badge}</div>
             <div class="d">${extra}</div>
             ${i.observaciones ? `<div class="obs">📝 ${esc(i.observaciones)}</div>` : ''}
           </div>
-          ${gestionar ? `<div class="acts">
-            <button class="btn sm primary" data-act="qr">QR</button>
-            <button class="btn sm" data-act="editar">Editar</button>
-            ${est === 'ingreso' ? '<button class="btn sm" data-act="revertir">Revertir ingreso</button>' : ''}
-            <button class="btn sm ghost" data-act="${i.anulado ? 'reactivar' : 'anular'}">${i.anulado ? 'Reactivar' : 'Anular'}</button>
-            ${est !== 'ingreso' ? '<button class="btn sm ghost" data-act="borrar">Eliminar</button>' : ''}
+          ${gestionar || marcar ? `<div class="acts">
+            ${marcar && est === 'pend' ? '<button class="btn sm green" data-act="llego">✓ Llegó</button>' : ''}
+            ${gestionar && !simple ? '<button class="btn sm primary" data-act="qr">QR</button>' : ''}
+            ${gestionar ? '<button class="btn sm" data-act="editar">Editar</button>' : ''}
+            ${gestionar && est === 'ingreso' ? '<button class="btn sm" data-act="revertir">Revertir ingreso</button>' : ''}
+            ${gestionar ? `<button class="btn sm ghost" data-act="${i.anulado ? 'reactivar' : 'anular'}">${i.anulado ? 'Reactivar' : 'Anular'}</button>` : ''}
+            ${gestionar && est !== 'ingreso' ? '<button class="btn sm ghost" data-act="borrar">Eliminar</button>' : ''}
           </div>` : ''}
         </div>`;
       })
@@ -410,7 +419,7 @@ async function onClickInvitado(e) {
   const b = e.target.closest('[data-act]');
   if (!b) return;
   const inv = S.inv.lista.find((x) => x.id === Number(b.closest('.card').dataset.id));
-  const nombre = `${inv.apellido}, ${inv.nombre}`;
+  const nombre = nombreVisible(inv);
   const accion = async (ruta, body, msg) => {
     try {
       await api(ruta, { method: 'POST', body });
@@ -422,6 +431,19 @@ async function onClickInvitado(e) {
     }
   };
   switch (b.dataset.act) {
+    case 'llego':
+      // Lista simple: también se puede tildar desde acá (queda registrado como ingreso manual por la primera puerta).
+      b.disabled = true;
+      try {
+        const r = await api('/puerta/escanear', { method: 'POST', body: { evento_id: S.inv.eventoId, id: inv.id, puerta: eventoActual().puertas[0], metodo: 'manual' } });
+        toast(r.resultado === 'valido' ? `✓ Llegó ${nombre}${inv.acompanantes ? ` (+${inv.acompanantes})` : ''}` : `No se pudo: ${r.detalle || r.resultado}`, { tipo: r.resultado === 'valido' ? 'ok' : 'error' });
+        await recargarInvitados(true);
+        pintarInvitados();
+      } catch (ex) {
+        toastError(ex);
+        b.disabled = false;
+      }
+      return;
     case 'qr':
       return modalQR(inv.id);
     case 'editar':
@@ -434,7 +456,7 @@ async function onClickInvitado(e) {
     case 'reactivar':
       return accion(`/invitados/${inv.id}/anular`, { anular: false }, 'Entrada reactivada');
     case 'revertir':
-      if (await confirmar(`¿Revertir el ingreso de ${nombre}? Va a quedar pendiente y su QR vuelve a servir.`, { ok: 'Revertir' })) {
+      if (await confirmar(`¿Revertir el ingreso de ${nombre}? Va a quedar pendiente${esSimple() ? '' : ' y su QR vuelve a servir'}.`, { ok: 'Revertir' })) {
         accion(`/invitados/${inv.id}/revertir`, undefined, 'Ingreso revertido');
       }
       return;
@@ -456,18 +478,19 @@ function modalInvitado(inv) {
   const opcTipos = [...new Set([...tipos, ...(inv && !tipos.includes(inv.tipo) ? [inv.tipo] : [])])].map((t) => ({ value: t, label: t }));
   // Sólo se puede mover de evento a quien todavía no ingresó.
   const mover = inv && !inv.ingreso && S.inv.eventos.length > 1;
+  const simple = esSimple();
   formModal({
     title: inv ? 'Editar invitado' : `Nuevo invitado · ${eventoActual().nombre}`,
     fields: [
-      { name: 'nombre', label: 'Nombre', value: inv?.nombre, required: true, half: true },
-      { name: 'apellido', label: 'Apellido', value: inv?.apellido, required: true, half: true },
-      { name: 'dni', label: 'DNI', value: inv?.dni, required: true, half: true, attrs: 'inputmode="numeric"' },
-      { name: 'tipo', label: 'Tipo de entrada', type: 'select', value: inv?.tipo || tipos[0], options: opcTipos, half: true },
+      { name: 'nombre', label: simple ? 'Nombre (o apodo)' : 'Nombre', value: inv?.nombre, required: true, half: true },
+      { name: 'apellido', label: simple ? 'Apellido (opcional)' : 'Apellido', value: inv?.apellido, required: !simple, half: true },
+      { name: 'dni', label: simple ? 'DNI (opcional)' : 'DNI', value: inv?.dni, required: !simple, half: true, attrs: 'inputmode="numeric"' },
+      ...(simple ? [] : [{ name: 'tipo', label: 'Tipo de entrada', type: 'select', value: inv?.tipo || tipos[0], options: opcTipos, half: true }]),
       { name: 'mesa', label: 'Mesa o sector', value: inv?.mesa, half: true },
-      { name: 'acompanantes', label: 'Acompañantes', type: 'number', value: inv?.acompanantes ?? 0, half: true, attrs: 'min="0" max="50"', hint: 'Entran todos juntos con el mismo QR.' },
-      { name: 'telefono', label: 'Teléfono (WhatsApp)', value: inv?.telefono, half: true, attrs: 'inputmode="tel"', hint: 'Con característica, ej: 2614445566' },
-      { name: 'email', label: 'Email', type: 'email', value: inv?.email, half: true },
-      { name: 'observaciones', label: 'Observaciones', type: 'textarea', value: inv?.observaciones, rows: 2, hint: 'Se muestran en la puerta al escanear.' },
+      { name: 'acompanantes', label: 'Acompañantes', type: 'number', value: inv?.acompanantes ?? 0, half: true, attrs: 'min="0" max="50"', hint: simple ? 'Entran todos juntos.' : 'Entran todos juntos con el mismo QR.' },
+      { name: 'telefono', label: simple ? 'Teléfono (opcional)' : 'Teléfono (WhatsApp)', value: inv?.telefono, half: true, attrs: 'inputmode="tel"', hint: simple ? '' : 'Con característica, ej: 2614445566' },
+      ...(simple ? [] : [{ name: 'email', label: 'Email', type: 'email', value: inv?.email, half: true }]),
+      { name: 'observaciones', label: 'Observaciones', type: 'textarea', value: inv?.observaciones, rows: 2, hint: 'Se muestran en la puerta.' },
       ...(mover
         ? [{ name: 'evento_id', label: 'Evento', type: 'select', value: inv.evento_id, options: S.inv.eventos.filter((e) => !e.archivado || e.id === inv.evento_id).map((e) => ({ value: e.id, label: etiquetaEvento(e) })), hint: 'Cambialo para mover al invitado a otro evento. Su QR no cambia.' }]
         : []),
@@ -476,10 +499,10 @@ function modalInvitado(inv) {
       const body = { ...v, evento_id: inv ? Number(v.evento_id || inv.evento_id) : S.inv.eventoId };
       const r = await api(inv ? `/invitados/${inv.id}` : '/invitados', { method: inv ? 'PUT' : 'POST', body });
       close();
-      toast(r.movido ? 'Invitado movido de evento' : inv ? 'Invitado guardado' : 'Invitado creado con su QR', { tipo: 'ok' });
+      toast(r.movido ? 'Invitado movido de evento' : inv ? 'Invitado guardado' : simple ? 'Invitado agregado' : 'Invitado creado con su QR', { tipo: 'ok' });
       await recargarInvitados(true);
       pintarInvitados();
-      if (!inv) modalQR(r.id);
+      if (!inv && !simple) modalQR(r.id);
     },
   });
 }
@@ -614,7 +637,7 @@ const celdaTexto = (v) => {
 };
 
 // Lee un .xlsx o .csv y devuelve filas con las columnas reconocidas.
-async function leerArchivoInvitados(file) {
+async function leerArchivoInvitados(file, simple = false) {
   const buf = await file.arrayBuffer();
   let tabla;
   if (/\.xlsx$/i.test(file.name)) {
@@ -639,7 +662,7 @@ async function leerArchivoInvitados(file) {
     const campo = Object.keys(COLUMNAS_INV).find((c) => COLUMNAS_INV[c].includes(k));
     if (campo && !(campo in mapa)) mapa[campo] = col;
   });
-  const faltan = ['nombre', 'apellido', 'dni'].filter((c) => !(c in mapa));
+  const faltan = (simple ? ['nombre'] : ['nombre', 'apellido', 'dni']).filter((c) => !(c in mapa));
   if (faltan.length) {
     throw new Error(`Faltan columnas obligatorias: ${faltan.join(', ')}. Encabezados encontrados: ${tabla[iCab].filter(Boolean).join(', ') || '(ninguno)'}`);
   }
@@ -670,12 +693,35 @@ async function descargarPlantillaInvitados() {
   descargarBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'plantilla-invitados.xlsx');
 }
 
+// Lista pegada: un invitado por línea. Se ignoran viñetas y numeración; "+N" al final son acompañantes.
+function filasDesdeTexto(texto) {
+  return String(texto || '')
+    .split(/\r?\n/)
+    .map((l, n) => ({ l: l.replace(/^\s*(?:[-*•·]|\d+\s*[.)-])\s*/, '').trim(), linea: n + 1 }))
+    .filter(({ l }) => l)
+    .map(({ l, linea }) => {
+      const acomp = l.match(/\s*\+\s*(\d{1,2})\s*$/);
+      const nombre = (acomp ? l.slice(0, acomp.index) : l).trim().replace(/\s+/g, ' ');
+      const [primero, ...resto] = nombre.split(' ');
+      return { _linea: linea, nombre: primero, apellido: resto.join(' '), acompanantes: acomp ? Number(acomp[1]) : 0 };
+    });
+}
+
 function modalImportarInvitados() {
+  const simple = esSimple();
   let filas = null;
   const m = modal({
-    title: `Importar invitados · ${eventoActual().nombre}`,
+    title: `${simple ? 'Cargar lista' : 'Importar invitados'} · ${eventoActual().nombre}`,
     wide: true,
-    body: `
+    body: simple
+      ? `
+      <label class="field"><span>Pegá la lista: un invitado por línea</span>
+        <textarea id="impTexto" rows="10" placeholder="Juan&#10;Pochi +2&#10;Héctor Pizarro"></textarea>
+        <small>Alcanza con el nombre o apodo. Para sumar acompañantes, agregá “+N” al final (por ejemplo “Pochi +2”). Se ignoran las líneas vacías y las viñetas o números del principio.</small></label>
+      <p class="hint" style="margin-top:12px">O subí un Excel/CSV con al menos la columna <b>Nombre</b> (Apellido, DNI, Mesa, Acompañantes, Teléfono y Observaciones son opcionales).</p>
+      <div class="toolbar" style="margin-top:6px"><input type="file" id="impArchivo" accept=".xlsx,.csv,text/csv"></div>
+      <div id="impRes"></div>`
+      : `
       <p class="hint">Excel (.xlsx) o CSV con una fila por invitado. Columnas obligatorias: <b>Nombre, Apellido y DNI</b>.
         Opcionales: Tipo, Mesa, Acompañantes, Email, Teléfono y Observaciones. Cada invitado nuevo recibe su QR automáticamente.</p>
       <div class="toolbar" style="margin-top:10px">
@@ -694,7 +740,8 @@ function modalImportarInvitados() {
           try {
             const r = await api('/invitados/importar', { method: 'POST', body: { evento_id: S.inv.eventoId, filas } });
             close();
-            toast(`${r.importados} invitados importados con su QR${r.duplicados.length + r.errores.length ? ` · ${r.duplicados.length + r.errores.length} filas salteadas` : ''}`, { tipo: 'ok' });
+            const salteadas = r.duplicados.length + r.errores.length;
+            toast(`${r.importados} invitados ${simple ? 'cargados' : 'importados con su QR'}${salteadas ? ` · ${salteadas} filas salteadas` : ''}`, { tipo: 'ok' });
             await recargarInvitados(true);
             pintarInvitados();
           } catch (e) {
@@ -707,33 +754,47 @@ function modalImportarInvitados() {
   });
   const boton = $('footer .primary', m.el);
   boton.disabled = true;
-  $('#impPlantilla', m.el).onclick = () => descargarPlantillaInvitados().catch(toastError);
-  $('#impArchivo', m.el).onchange = async (e) => {
-    const file = e.target.files[0];
-    const res = $('#impRes', m.el);
+  const res = $('#impRes', m.el);
+  // Prueba la carga en el servidor (sin guardar) y muestra cuántos entran, duplicados y errores.
+  const revisar = async (leidas, origen) => {
     filas = null;
     boton.disabled = true;
-    if (!file) return (res.innerHTML = '');
+    if (!leidas.length) return (res.innerHTML = '');
+    res.innerHTML = '<p class="hint">Revisando…</p>';
+    const r = await api('/invitados/importar', { method: 'POST', body: { evento_id: S.inv.eventoId, filas: leidas, probar: true } });
+    const lista = (titulo, items, cls) =>
+      items.length
+        ? `<details class="imp-det" ${items.length <= 8 ? 'open' : ''}><summary class="${cls}">${titulo} (${items.length})</summary><ul>${items
+            .slice(0, 200)
+            .map((x) => `<li>${esc(x)}</li>`)
+            .join('')}${items.length > 200 ? `<li>… y ${items.length - 200} más</li>` : ''}</ul></details>`
+        : '';
+    const personas = leidas.reduce((s, x) => s + 1 + (Number(x.acompanantes) || 0), 0);
+    res.innerHTML = `
+      <p class="imp-ok">${r.validos ? `✔ ${r.validos} invitados listos para cargar` : 'No hay filas válidas para cargar'} <small>(de ${leidas.length} ${origen}${simple ? ` · ${personas} personas con acompañantes` : ''})</small></p>
+      ${lista('Duplicados que se van a saltear', r.duplicados, 'imp-warn')}
+      ${lista('Filas con errores que se van a saltear', r.errores, 'imp-bad')}`;
+    if (r.validos) {
+      filas = leidas;
+      boton.disabled = false;
+      boton.textContent = `${simple ? 'Cargar' : 'Importar'} ${r.validos}`;
+    }
+  };
+  $('#impPlantilla', m.el) && ($('#impPlantilla', m.el).onclick = () => descargarPlantillaInvitados().catch(toastError));
+  if (simple) {
+    let espera;
+    $('#impTexto', m.el).oninput = (e) => {
+      clearTimeout(espera);
+      espera = setTimeout(() => revisar(filasDesdeTexto(e.target.value), 'líneas').catch((ex) => (res.innerHTML = `<p class="err">${esc(ex.message)}</p>`)), 400);
+    };
+    setTimeout(() => $('#impTexto', m.el)?.focus(), 30);
+  }
+  $('#impArchivo', m.el).onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return revisar([], 'filas');
     res.innerHTML = '<p class="hint">Revisando el archivo…</p>';
     try {
-      const leidas = await leerArchivoInvitados(file);
-      const r = await api('/invitados/importar', { method: 'POST', body: { evento_id: S.inv.eventoId, filas: leidas, probar: true } });
-      const lista = (titulo, items, cls) =>
-        items.length
-          ? `<details class="imp-det" ${items.length <= 8 ? 'open' : ''}><summary class="${cls}">${titulo} (${items.length})</summary><ul>${items
-              .slice(0, 200)
-              .map((x) => `<li>${esc(x)}</li>`)
-              .join('')}${items.length > 200 ? `<li>… y ${items.length - 200} más</li>` : ''}</ul></details>`
-          : '';
-      res.innerHTML = `
-        <p class="imp-ok">${r.validos ? `✔ ${r.validos} invitados listos para importar` : 'No hay filas válidas para importar'} <small>(de ${leidas.length} filas)</small></p>
-        ${lista('Duplicados que se van a saltear', r.duplicados, 'imp-warn')}
-        ${lista('Filas con errores que se van a saltear', r.errores, 'imp-bad')}`;
-      if (r.validos) {
-        filas = leidas;
-        boton.disabled = false;
-        boton.textContent = `Importar ${r.validos}`;
-      }
+      await revisar(await leerArchivoInvitados(file, simple), 'filas');
     } catch (ex) {
       res.innerHTML = `<p class="err">${esc(ex.message)}</p>`;
     }
@@ -922,7 +983,7 @@ async function tabEventos() {
         const est = estadoEvento(e);
         return `<div class="card ${e.archivado ? 'inactivo' : ''} ${e.id === I.eventoId ? 'ev-actual' : ''}" data-id="${e.id}">
           <div class="main">
-            <div class="t">${esc(e.nombre)} <span class="b ${est.cls}">${est.txt}</span>${e.id === I.eventoId ? ' <span class="b ok">Seleccionado</span>' : ''}</div>
+            <div class="t">${esc(e.nombre)} <span class="b ${est.cls}">${est.txt}</span>${e.modo === 'simple' ? ' <span class="b gray">Lista simple</span>' : ''}${e.id === I.eventoId ? ' <span class="b ok">Seleccionado</span>' : ''}</div>
             <div class="d">${esc(textoVentana(e).replace(/^Válida /, 'Válido ') || 'Sin fechas de validez')}${e.lugar ? ` · 📍 ${esc(e.lugar)}` : ''} · Puertas: ${esc(e.puertas.join(', '))}</div>
             <div class="d"><b>${e.activos}</b> invitado(s) · ${e.personas} personas · ${e.ingresaron} ingresaron</div>
           </div>
@@ -977,6 +1038,17 @@ function modalEvento(e, listo) {
     wide: true,
     fields: [
       { name: 'nombre', label: 'Nombre del evento', value: e?.nombre, required: true, placeholder: 'Ej: Mendotaku 2026 · Sábado' },
+      {
+        name: 'modo',
+        label: 'Cómo se controla el ingreso',
+        type: 'select',
+        value: e?.modo || 'qr',
+        options: [
+          { value: 'qr', label: 'Con QR: entradas personales, tipos de entrada y escaneo' },
+          { value: 'simple', label: 'Lista simple: sin QR, en la puerta se tilda a cada invitado' },
+        ],
+        hint: 'La lista simple es ideal para eventos privados: alcanza con el nombre de cada invitado (DNI y apellido opcionales).',
+      },
       { name: 'desde', label: 'QR válidos desde', type: 'datetime-local', value: aInputLocal(e?.desde), half: true },
       { name: 'hasta', label: 'QR válidos hasta', type: 'datetime-local', value: aInputLocal(e?.hasta), half: true, hint: 'Fuera de este rango la puerta da “Fuera de horario”. Vacío = sin límite.' },
       { name: 'lugar', label: 'Lugar', value: e?.lugar, placeholder: 'Ej: Nave Cultural, Mendoza' },
@@ -1119,6 +1191,7 @@ async function vistaPuerta() {
   const evento = eventos.find((e) => e.id === P.eventoId);
   const puertas = evento.puertas.length ? evento.puertas : ['Puerta principal'];
   P.puerta = puertas.includes(store.get('puerta_sel')) ? store.get('puerta_sel') : puertas[0];
+  if (evento.modo === 'simple') return vistaPuertaSimple(v, eventos, puertas);
 
   v.innerHTML = `
     <div class="pt">
@@ -1203,6 +1276,103 @@ async function vistaPuerta() {
   pintarEstadoPuerta();
   await actualizarListaOffline();
   sincronizarCola();
+}
+
+// ───────── Puerta en modo lista simple: la lista completa para tildar a cada invitado ─────────
+// Usa la misma lista sin conexión y el mismo registro que la puerta con QR (ingreso manual por id),
+// así funciona igual sin señal y los ingresos quedan en el historial.
+
+async function vistaPuertaSimple(v, eventos, puertas) {
+  P.modoSimple = true;
+  P.filtro = 'pend';
+  P.q = '';
+  v.innerHTML = `
+    <div class="pt">
+      <select id="ptEvento" class="pt-evento" aria-label="Evento">${eventos.map((e) => `<option value="${e.id}" ${e.id === P.eventoId ? 'selected' : ''}>${esc(etiquetaEvento(e))}</option>`).join('')}</select>
+      <div class="pt-barra">
+        <select id="ptPuerta" aria-label="Puerta">${puertas.map((p) => `<option ${p === P.puerta ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
+        <span id="ptRed" class="pt-red"></span>
+      </div>
+      <div class="pt-cont" id="ptCont"></div>
+      <div id="ptRes" class="pt-res espera pt-res-chica" aria-live="assertive"></div>
+      <input id="psBuscar" class="search pt-buscar" type="search" placeholder="Buscar invitado…" autocomplete="off">
+      <div class="pills small ps-filtros" id="psFiltros"></div>
+      <div id="psLista" class="ps-lista"></div>
+      <div class="pt-sync" id="ptSync"></div>
+    </div>`;
+  mostrarEspera();
+  $('#ptPuerta').onchange = (e) => { P.puerta = e.target.value; store.set('puerta_sel', P.puerta); };
+  $('#ptEvento').onchange = (e) => { store.set('puerta_evento', e.target.value); render(); };
+  $('#psBuscar').oninput = (e) => {
+    P.q = e.target.value;
+    // Al buscar se muestran todos (también los que ya llegaron), para encontrar a cualquiera.
+    if (P.q.trim() && P.filtro !== 'todos') P.filtro = 'todos';
+    pintarListaSimple();
+  };
+  $('#psFiltros').onclick = (e) => {
+    const b = e.target.closest('[data-f]');
+    if (b) { P.filtro = b.dataset.f; pintarListaSimple(); }
+  };
+  $('#psLista').onclick = async (e) => {
+    const b = e.target.closest('[data-id]');
+    if (!b || b.disabled) return;
+    b.disabled = true;
+    await registrarManual(Number(b.dataset.id));
+    pintarListaSimple();
+  };
+  $('#ptSync').onclick = (e) => {
+    const b = e.target.closest('[data-sync]');
+    if (!b) return;
+    if (b.dataset.sync === 'lista') actualizarListaOffline(true).then(pintarListaSimple);
+    if (b.dataset.sync === 'cola') sincronizarCola(true);
+    if (b.dataset.sync === 'limpiar') { guardarJSON('puerta_conflictos', []); pintarEstadoPuerta(); }
+  };
+  const onRed = () => marcarRed(navigator.onLine);
+  window.addEventListener('online', onRed);
+  window.addEventListener('offline', onRed);
+  P.intSync = setInterval(() => sincronizarCola(), 8000);
+  // Con varias personas en la puerta, la lista se refresca seguido para ver lo que marcan los demás.
+  P.intLista = setInterval(() => !document.hidden && !P.ocupado && actualizarListaOffline().then(pintarListaSimple), 10000);
+  S.limpiar = () => {
+    clearInterval(P.intSync);
+    clearInterval(P.intLista);
+    clearTimeout(P.tRes);
+    window.removeEventListener('online', onRed);
+    window.removeEventListener('offline', onRed);
+  };
+  pintarEstadoPuerta();
+  pintarListaSimple();
+  await actualizarListaOffline();
+  pintarListaSimple();
+  sincronizarCola();
+}
+
+function pintarListaSimple() {
+  const caja = $('#psLista');
+  if (!caja) return;
+  const cache = leerJSON(claveCache(), null);
+  const todos = (cache?.invitados || []).filter((i) => !i.anulado).sort((a, b) => nombreVisible(a, true).localeCompare(nombreVisible(b, true), 'es'));
+  const llegaron = todos.filter((i) => i.ingreso);
+  const FILTROS = [['pend', `Faltan (${todos.length - llegaron.length})`], ['ok', `Llegaron (${llegaron.length})`], ['todos', `Todos (${todos.length})`]];
+  $('#psFiltros').innerHTML = FILTROS.map(([k, l]) => `<button class="pill ${P.filtro === k ? 'on' : ''}" data-f="${k}" type="button">${l}</button>`).join('');
+  const q = norm(P.q).trim();
+  const vis = todos.filter(
+    (i) =>
+      (P.filtro === 'todos' || (P.filtro === 'ok' ? i.ingreso : !i.ingreso)) &&
+      (!q || norm(`${i.nombre} ${i.apellido} ${i.apellido} ${i.nombre}`).includes(q) || (i.dni && i.dni.includes(q.replace(/\D/g, '') || '§'))),
+  );
+  caja.innerHTML = cache
+    ? vis
+        .map((i) => {
+          const detalle = i.ingreso ? `Llegó ${fmtHora(i.ingreso)}` : [i.mesa && `Mesa ${esc(i.mesa)}`, i.observaciones && `📝 ${esc(i.observaciones)}`].filter(Boolean).join(' · ');
+          return `<button class="ps-fila ${i.ingreso ? 'ok' : ''}" type="button" data-id="${i.id}" ${i.ingreso ? 'disabled' : ''}>
+            <span class="ps-check" aria-hidden="true">${i.ingreso ? '✓' : ''}</span>
+            <span class="ps-nom">${esc(nombreVisible(i, true))}${i.acompanantes ? ` <b class="ps-acomp">+${i.acompanantes}</b>` : ''}${detalle ? `<small>${detalle}</small>` : ''}</span>
+          </button>`;
+        })
+        .join('') ||
+      `<p class="hint ps-vacio">${q ? 'Nadie coincide con la búsqueda.' : P.filtro === 'pend' ? '¡Llegaron todos!' : 'Todavía no llegó nadie.'}</p>`
+    : '<p class="hint ps-vacio">Cargando la lista…</p>';
 }
 
 async function actualizarListaOffline(avisar = false) {
@@ -1356,8 +1526,8 @@ async function registrarManual(id) {
       r = await validarSinConexion({ id, metodo: 'manual' });
     }
     mostrarResultado(r);
-    $('#ptBuscar').value = '';
-    $('#ptResultados').innerHTML = '';
+    if ($('#ptBuscar')) $('#ptBuscar').value = '';
+    if ($('#ptResultados')) $('#ptResultados').innerHTML = '';
   } catch (e) {
     mostrarResultado({ resultado: 'error', detalle: e.message });
   } finally {
@@ -1401,8 +1571,10 @@ async function buscarManual(q) {
 function mostrarEspera() {
   const res = $('#ptRes');
   if (!res) return;
-  res.className = 'pt-res espera';
-  res.innerHTML = '<div class="pt-tit">Listo para escanear</div><small>Apuntá la cámara al QR o usá el lector.</small>';
+  res.className = `pt-res espera${P.modoSimple ? ' pt-res-chica' : ''}`;
+  res.innerHTML = P.modoSimple
+    ? '<div class="pt-tit">Tocá a cada invitado cuando llega</div>'
+    : '<div class="pt-tit">Listo para escanear</div><small>Apuntá la cámara al QR o usá el lector.</small>';
 }
 
 function mostrarResultado(r) {
@@ -1428,18 +1600,21 @@ function mostrarResultado(r) {
   else if (r.resultado === 'fuera_horario') detalle = `${esc(r.detalle)}. ${esc(textoVentana(r.ventana))}`;
   else if (r.resultado === 'error') detalle = esc(r.detalle);
   const grupo = i?.acompanantes ? `<div class="pt-grupo">Ingresa el grupo: <b>${1 + i.acompanantes} personas</b> (titular + ${i.acompanantes})</div>` : '';
-  res.className = `pt-res ${ok ? 'verde' : 'rojo'}`;
+  const simple = P.modoSimple;
+  if (simple && r.resultado === 'usado') TITULOS.usado = '✖ YA HABÍA LLEGADO';
+  if (simple && ok) TITULOS.valido = '✔ LLEGÓ';
+  res.className = `pt-res ${ok ? 'verde' : 'rojo'}${simple ? ' pt-res-chica' : ''}`;
   res.innerHTML = `
     <div class="pt-tit">${TITULOS[r.resultado] || r.resultado}</div>
-    ${i ? `<div class="pt-nombre">${esc(i.apellido)}, ${esc(i.nombre)}</div>
-      <div class="pt-datos">DNI ${esc(i.dni)} · ${etiquetaTipo(i.tipo, i.tipo_color, true)}${i.mesa ? ` · Mesa ${esc(i.mesa)}` : ''}</div>
+    ${i ? `<div class="pt-nombre">${esc(nombreVisible(i, simple))}</div>
+      ${simple ? (i.mesa ? `<div class="pt-datos">Mesa ${esc(i.mesa)}</div>` : '') : `<div class="pt-datos">DNI ${esc(i.dni)} · ${etiquetaTipo(i.tipo, i.tipo_color, true)}${i.mesa ? ` · Mesa ${esc(i.mesa)}` : ''}</div>`}
       ${ok ? grupo : ''}
       ${i.observaciones ? `<div class="pt-obs">📝 ${esc(i.observaciones)}</div>` : ''}` : ''}
     ${detalle ? `<div class="pt-det">${detalle}</div>` : ''}
     ${r.offline ? `<div class="pt-off">Validado sin conexión${ok ? ' · se sube al volver la señal' : ''}</div>` : ''}`;
   sonar(ok);
   clearTimeout(P.tRes);
-  P.tRes = setTimeout(mostrarEspera, ok ? 6000 : 9000);
+  P.tRes = setTimeout(mostrarEspera, ok ? (simple ? 4000 : 6000) : 9000);
 }
 
 function sonar(ok) {

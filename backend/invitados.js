@@ -36,6 +36,7 @@ const eventoPublico = (e) =>
     puertas: lista(e.puertas),
     mensaje: e.mensaje || MENSAJE_DEF,
     archivado: e.archivado,
+    modo: e.modo === 'simple' ? 'simple' : 'qr',
   };
 
 const ventanaDe = (e) => ({ desde: e?.desde || null, hasta: e?.hasta || null });
@@ -229,6 +230,7 @@ function datosEvento(b) {
     lugar: txt(b.lugar, 120),
     puertas: lista(b.puertas).map((p) => p.slice(0, 60)).join('\n') || 'Puerta principal',
     mensaje: txt(b.mensaje, 600),
+    modo: b.modo === 'simple' ? 'simple' : 'qr',
   };
   if (!e.nombre) return { error: 'El nombre del evento es obligatorio' };
   if (e.desde === undefined || e.hasta === undefined) return { error: 'Fecha inválida' };
@@ -244,8 +246,8 @@ r.post('/eventos', can('invitados.gestionar'), async (req, res) => {
   const { e, error } = datosEvento(req.body);
   if (error) return bad(res, error);
   const row = await one(
-    'INSERT INTO eventos (cliente_id, nombre, desde, hasta, lugar, puertas, mensaje) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
-    [c, e.nombre, e.desde, e.hasta, e.lugar, e.puertas, e.mensaje],
+    'INSERT INTO eventos (cliente_id, nombre, desde, hasta, lugar, puertas, mensaje, modo) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *',
+    [c, e.nombre, e.desde, e.hasta, e.lugar, e.puertas, e.mensaje, e.modo],
   );
   await log(req, 'evento.crear', e.nombre);
   res.status(201).json(eventoPublico(row));
@@ -256,8 +258,8 @@ r.put('/eventos/:id', can('invitados.gestionar'), async (req, res) => {
   const { e, error } = datosEvento(req.body);
   if (error) return bad(res, error);
   const row = await one(
-    'UPDATE eventos SET nombre = $1, desde = $2, hasta = $3, lugar = $4, puertas = $5, mensaje = $6 WHERE id = $7 RETURNING *',
-    [e.nombre, e.desde, e.hasta, e.lugar, e.puertas, e.mensaje, req.params.id],
+    'UPDATE eventos SET nombre = $1, desde = $2, hasta = $3, lugar = $4, puertas = $5, mensaje = $6, modo = $7 WHERE id = $8 RETURNING *',
+    [e.nombre, e.desde, e.hasta, e.lugar, e.puertas, e.mensaje, e.modo, req.params.id],
   );
   if (!row) return bad(res, 'Evento inexistente', 404);
   await log(req, 'evento.editar', e.nombre);
@@ -281,11 +283,13 @@ r.post('/eventos/:id/copiar', can('invitados.gestionar'), async (req, res) => {
   if (!destino || !origen) return bad(res, 'Evento inexistente', 404);
   if (origen.id === destino.id) return bad(res, 'Elegí otro evento como origen');
   const resultado = await tx(async (t) => {
-    const yaEstan = new Set((await t.query('SELECT dni FROM invitados WHERE evento_id = $1', [destino.id])).map((f) => f.dni));
+    // Sin DNI se compara por nombre y apellido.
+    const clave = (i) => i.dni || `${i.nombre}|${i.apellido}`.toLowerCase();
+    const yaEstan = new Set((await t.query('SELECT dni, nombre, apellido FROM invitados WHERE evento_id = $1', [destino.id])).map(clave));
     const fuente = await t.query('SELECT * FROM invitados WHERE evento_id = $1 AND NOT anulado ORDER BY apellido, nombre', [origen.id]);
     let copiados = 0;
     for (const i of fuente) {
-      if (yaEstan.has(i.dni)) continue;
+      if (yaEstan.has(clave(i))) continue;
       await t.query(
         `INSERT INTO invitados (evento_id, nombre, apellido, dni, tipo, mesa, acompanantes, email, telefono, observaciones, token)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
@@ -366,7 +370,8 @@ r.post('/invitados/qr-lote', can('invitados.gestionar'), async (req, res) => {
   res.json(ids.size ? filas.filter((f) => ids.has(f.id)) : filas);
 });
 
-function datosInvitado(b, tipos) {
+// En un evento de lista simple sólo el nombre es obligatorio (apellido y DNI, si vienen, se validan igual).
+function datosInvitado(b, tipos, simple = false) {
   const i = {
     nombre: txt(b.nombre, 60),
     apellido: txt(b.apellido, 60),
@@ -378,8 +383,8 @@ function datosInvitado(b, tipos) {
     telefono: txt(b.telefono, 40),
     observaciones: txt(b.observaciones, 300),
   };
-  if (!i.nombre || !i.apellido) return { error: 'Nombre y apellido son obligatorios' };
-  if (i.dni.length < 6 || i.dni.length > 9) return { error: 'DNI inválido (6 a 9 dígitos)' };
+  if (!i.nombre || (!simple && !i.apellido)) return { error: simple ? 'El nombre es obligatorio' : 'Nombre y apellido son obligatorios' };
+  if ((!simple || i.dni) && (i.dni.length < 6 || i.dni.length > 9)) return { error: 'DNI inválido (6 a 9 dígitos)' };
   if (i.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(i.email)) return { error: 'Email inválido' };
   // El tipo tiene que existir en el ABM (sin importar mayúsculas); se guarda con el nombre exacto del ABM.
   const igual = tipos.find((t) => t.toLowerCase() === i.tipo.toLowerCase());
@@ -388,16 +393,18 @@ function datosInvitado(b, tipos) {
   return { i };
 }
 
+const quien = (i) => (i.apellido ? `${i.apellido}, ${i.nombre}` : i.nombre);
 const dniOcupado = async (eventoId, dni, exceptoId = 0) =>
+  dni &&
   one('SELECT apellido, nombre FROM invitados WHERE evento_id = $1 AND dni = $2 AND id <> $3', [eventoId, dni, exceptoId]);
 
 r.post('/invitados', can('invitados.gestionar'), async (req, res) => {
   const ev = await eventoPedido(req, res);
   if (!ev) return;
-  const { i, error } = datosInvitado(req.body, (await leerTipos(ev.cliente_id)).map((t) => t.nombre));
+  const { i, error } = datosInvitado(req.body, (await leerTipos(ev.cliente_id)).map((t) => t.nombre), ev.modo === 'simple');
   if (error) return bad(res, error);
   const otro = await dniOcupado(ev.id, i.dni);
-  if (otro) return bad(res, `En este evento ya está ${otro.apellido}, ${otro.nombre} con el DNI ${i.dni}`, 409);
+  if (otro) return bad(res, `En este evento ya está ${quien(otro)} con el DNI ${i.dni}`, 409);
   const row = await one(
     `INSERT INTO invitados (evento_id, nombre, apellido, dni, tipo, mesa, acompanantes, email, telefono, observaciones, token)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
@@ -411,17 +418,17 @@ r.post('/invitados', can('invitados.gestionar'), async (req, res) => {
 r.put('/invitados/:id', can('invitados.gestionar'), async (req, res) => {
   const actual = await invitadoAccesible(req, req.params.id);
   if (!actual) return bad(res, 'Invitado inexistente', 404);
-  const { i, error } = datosInvitado(req.body, (await leerTipos(req.clienteId)).map((t) => t.nombre));
-  if (error) return bad(res, error);
-  let eventoId = actual.evento_id;
+  let destino = await leerEvento(actual.evento_id);
   if (req.body.evento_id && Number(req.body.evento_id) !== actual.evento_id) {
-    const destino = await eventoAccesible(req, req.body.evento_id);
+    destino = await eventoAccesible(req, req.body.evento_id);
     if (!destino) return bad(res, 'Evento inexistente', 404);
     if (actual.ingreso) return bad(res, 'Ya ingresó a su evento: no se puede mover a otro');
-    eventoId = destino.id;
   }
+  const eventoId = destino.id;
+  const { i, error } = datosInvitado(req.body, (await leerTipos(req.clienteId)).map((t) => t.nombre), destino.modo === 'simple');
+  if (error) return bad(res, error);
   const otro = await dniOcupado(eventoId, i.dni, actual.id);
-  if (otro) return bad(res, `En ese evento ya está ${otro.apellido}, ${otro.nombre} con el DNI ${i.dni}`, 409);
+  if (otro) return bad(res, `En ese evento ya está ${quien(otro)} con el DNI ${i.dni}`, 409);
   await query(
     `UPDATE invitados SET evento_id = $1, nombre = $2, apellido = $3, dni = $4, tipo = $5, mesa = $6, acompanantes = $7,
        email = $8, telefono = $9, observaciones = $10, actualizado = now() WHERE id = $11`,
@@ -486,11 +493,11 @@ r.post('/invitados/importar', can('invitados.gestionar'), async (req, res) => {
   const duplicados = [];
   filas.forEach((f, n) => {
     const linea = Number(f._linea) || n + 2;
-    const { i, error } = datosInvitado(f, tipos);
+    const { i, error } = datosInvitado(f, tipos, ev.modo === 'simple');
     if (error) return errores.push(`Fila ${linea}: ${error}`);
-    if (existentes.has(i.dni)) return duplicados.push(`Fila ${linea}: DNI ${i.dni} (${i.apellido}, ${i.nombre}) ya está en este evento`);
-    if (vistos.has(i.dni)) return duplicados.push(`Fila ${linea}: DNI ${i.dni} repetido en el archivo`);
-    vistos.add(i.dni);
+    if (i.dni && existentes.has(i.dni)) return duplicados.push(`Fila ${linea}: DNI ${i.dni} (${i.apellido}, ${i.nombre}) ya está en este evento`);
+    if (i.dni && vistos.has(i.dni)) return duplicados.push(`Fila ${linea}: DNI ${i.dni} repetido en el archivo`);
+    if (i.dni) vistos.add(i.dni);
     validos.push(i);
   });
   if (!probar && validos.length) {

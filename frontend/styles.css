@@ -504,3 +504,22 @@ a { color: var(--blue); }
 @media (max-width: 820px) {
   .sel-cliente { max-width: 150px; font-size: 13px; }
 }
+
+/* Puerta en modo lista simple */
+.pt-res.pt-res-chica { min-height: 0; padding: 12px; }
+.pt-res-chica .pt-tit { font-size: 19px; }
+.pt-res-chica .pt-nombre { font-size: 20px; }
+.pt .pt-buscar { background: #111827; border-color: #334155; color: #fff; font-size: 17px; padding: 13px 14px; }
+.pt .pt-buscar::placeholder { color: #64748b; }
+.ps-filtros .pill { flex: 1 1 0; min-width: 0; }
+.ps-lista { display: grid; gap: 6px; }
+.ps-fila { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; background: #111827; color: #f1f5f9; border: 1px solid #1f2937; border-radius: 14px; padding: 12px 14px; min-height: 60px; font: inherit; cursor: pointer; }
+.ps-fila:active:not(:disabled) { transform: scale(.99); background: #1e293b; }
+.ps-fila.ok { background: rgba(22,163,74,.15); border-color: rgba(22,163,74,.4); cursor: default; }
+.ps-check { flex: none; width: 34px; height: 34px; border-radius: 9px; border: 2px solid #64748b; display: grid; place-items: center; font-weight: 900; font-size: 20px; }
+.ps-fila.ok .ps-check { background: #16a34a; border-color: #16a34a; color: #fff; }
+.ps-nom { font-size: 18px; font-weight: 700; display: grid; gap: 2px; }
+.ps-nom small { font-size: 13px; font-weight: 500; color: #94a3b8; }
+.ps-fila.ok .ps-nom small { color: #86efac; }
+.ps-acomp { color: #fbbf24; font-weight: 800; }
+.ps-vacio { color: #94a3b8; text-align: center; padding: 20px; }
