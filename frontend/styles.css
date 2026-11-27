@@ -500,3 +500,7 @@ a { color: var(--blue); }
   .sel-evento { max-width: none; flex: 1 1 100%; }
 }
 .pt-evento { width: 100%; background: #111827; color: #fff; border: 1px solid #334155; border-radius: 12px; padding: 12px; font-size: 16px; font-weight: 800; }
+.sel-cliente { background: #1e293b; color: #fff; border: 1px solid #334155; border-radius: 8px; padding: 5px 8px; font-weight: 800; font-size: 14px; max-width: 220px; }
+@media (max-width: 820px) {
+  .sel-cliente { max-width: 150px; font-size: 13px; }
+}

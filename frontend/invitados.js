@@ -1059,7 +1059,7 @@ async function apiPuerta(ruta, body, ms = 4000) {
   try {
     const res = await fetch('/api' + ruta, {
       method: body ? 'POST' : 'GET',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S.token },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S.token, ...encabezadoCliente() },
       body: body ? JSON.stringify(body) : undefined,
       signal: ctl.signal,
     });
@@ -1102,10 +1102,12 @@ async function vistaPuerta() {
   const v = $('#view');
   Object.keys(P).forEach((k) => delete P[k]);
   P.online = navigator.onLine;
-  let eventos = leerJSON('puerta_eventos', []);
+  // Eventos guardados por cliente, por si un administrador general alterna entre clientes en el mismo celular.
+  const claveEventos = `puerta_eventos_${S.user.cliente_id || S.clienteId}`;
+  let eventos = leerJSON(claveEventos, []);
   try {
     eventos = (await apiPuerta('/eventos')).filter((e) => !e.archivado);
-    guardarJSON('puerta_eventos', eventos);
+    guardarJSON(claveEventos, eventos);
   } catch { /* sin conexión: se usan los últimos eventos guardados */ }
   if (!eventos.length) {
     v.innerHTML = `<div class="pt"><div class="pt-res espera"><div class="pt-tit">No hay eventos activos</div>

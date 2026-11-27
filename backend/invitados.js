@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { query, one, tx } from './db.js';
-import { auth, can, log } from './auth.js';
+import { auth, can, log, clienteActual } from './auth.js';
 
 const bad = (res, error, status = 400) => res.status(status).json({ error });
 const txt = (s, max = 200) => String(s ?? '').trim().slice(0, max);
@@ -17,9 +17,9 @@ const lista = (s) => String(s || '').split(/\r?\n|,/).map((x) => x.trim()).filte
 
 const MENSAJE_DEF = '¡Hola {nombre}! Esta es tu entrada para {evento}. Mostrá el QR en la puerta: {enlace}';
 
-// Tipos de entrada en el orden definido; el primero es el que se usa si no se indica uno.
-const leerTipos = () => query('SELECT id, nombre, color, orden FROM tipos_entrada ORDER BY orden, nombre');
-const coloresTipos = async () => Object.fromEntries((await leerTipos()).map((t) => [t.nombre, t.color]));
+// Tipos de entrada del cliente en el orden definido; el primero es el que se usa si no se indica uno.
+const leerTipos = (c) => query('SELECT id, nombre, color, orden FROM tipos_entrada WHERE cliente_id = $1 ORDER BY orden, nombre', [c]);
+const coloresTipos = async (c) => Object.fromEntries((await leerTipos(c)).map((t) => [t.nombre, t.color]));
 
 // ───────────────────────── Eventos ─────────────────────────
 
@@ -46,11 +46,26 @@ function fueraDeVentana(e, momento) {
   return null;
 }
 
+// Un evento es accesible si es del cliente del request y, si el usuario está limitado a algunos eventos, es uno de ellos.
+const eventoPermitido = (req, ev) => !!ev && ev.cliente_id === req.clienteId && (!req.user.eventos.length || req.user.eventos.includes(ev.id));
+
+async function eventoAccesible(req, id) {
+  const ev = await leerEvento(id);
+  return eventoPermitido(req, ev) ? ev : null;
+}
+
 // Las rutas de invitados trabajan siempre sobre un evento: ?evento= en las consultas, evento_id en el cuerpo.
 async function eventoPedido(req, res) {
-  const ev = await leerEvento(req.query.evento ?? req.body.evento_id);
+  if (!clienteActual(req, res)) return null;
+  const ev = await eventoAccesible(req, req.query.evento ?? req.body.evento_id);
   if (!ev) bad(res, 'Elegí un evento');
   return ev;
+}
+
+// Invitado por id, sólo si su evento es accesible.
+async function invitadoAccesible(req, id) {
+  const inv = await one('SELECT * FROM invitados WHERE id = $1', [Number(id) || 0]);
+  return inv && (await eventoAccesible(req, inv.evento_id)) ? inv : null;
 }
 
 // ───────────────────────── Ingreso (núcleo del control en la puerta) ─────────────────────────
@@ -93,11 +108,12 @@ async function registrarIngreso(req, { ev, token, id, codigo = '', puerta, metod
 
   let resultado;
   let detalle = '';
+  const otro = inv && inv.evento_id !== ev.id ? await leerEvento(inv.evento_id) : null;
+  if (otro && otro.cliente_id !== ev.cliente_id) inv = null; // de otro cliente: como si no existiera
   if (!inv) resultado = 'invalido';
-  else if (inv.evento_id !== ev.id) {
+  else if (otro) {
     resultado = 'otro_evento';
-    const otro = await leerEvento(inv.evento_id);
-    detalle = `Es una entrada de “${otro?.nombre || 'otro evento'}”`;
+    detalle = `Es una entrada de “${otro.nombre}”`;
   } else if (inv.anulado) resultado = 'anulado';
   else if (fueraDeVentana(ev, cuando)) {
     resultado = 'fuera_horario';
@@ -131,7 +147,7 @@ async function registrarIngreso(req, { ev, token, id, codigo = '', puerta, metod
   return {
     resultado,
     detalle,
-    invitado: publico(visible, visible ? await coloresTipos() : {}),
+    invitado: publico(visible, visible ? await coloresTipos(ev.cliente_id) : {}),
     ingreso: await datosIngreso(visible),
     ventana: ventanaDe(ev),
   };
@@ -153,7 +169,7 @@ publicoRouter.get('/invitacion/:token', async (req, res) => {
     nombre: inv.nombre,
     apellido: inv.apellido,
     tipo: inv.tipo,
-    tipo_color: (await coloresTipos())[inv.tipo] || '#64748b',
+    tipo_color: (await coloresTipos(ev?.cliente_id))[inv.tipo] || '#64748b',
     mesa: inv.mesa,
     acompanantes: inv.acompanantes,
     token: inv.token,
@@ -177,23 +193,31 @@ const SEL_INV = `
   FROM invitados i LEFT JOIN usuarios u ON u.id = i.ingreso_por`;
 
 r.get('/ajustes', can('invitados.ver', 'puerta.escanear'), async (req, res) => {
-  const tipos = await leerTipos();
+  const c = clienteActual(req, res);
+  if (!c) return;
+  const tipos = await leerTipos(c);
   res.json({ tipos, tipos_lista: tipos.map((t) => t.nombre), mensaje_def: MENSAJE_DEF });
 });
 
 // ───────── Eventos (ABM) ─────────
 
 r.get('/eventos', can('invitados.ver', 'puerta.escanear'), async (req, res) => {
-  const filas = await query(`
+  const c = clienteActual(req, res);
+  if (!c) return;
+  const filas = await query(
+    `
     SELECT e.*,
            COUNT(i.id)::int AS total,
            COUNT(i.id) FILTER (WHERE NOT i.anulado)::int AS activos,
            COUNT(i.id) FILTER (WHERE i.ingreso IS NOT NULL)::int AS ingresaron,
            COALESCE(SUM(1 + i.acompanantes) FILTER (WHERE NOT i.anulado), 0)::int AS personas
     FROM eventos e LEFT JOIN invitados i ON i.evento_id = e.id
+    WHERE e.cliente_id = $1
     GROUP BY e.id
-    ORDER BY e.archivado, COALESCE(e.desde, e.creado) DESC`);
-  res.json(filas.map((e) => ({ ...eventoPublico(e), total: e.total, activos: e.activos, ingresaron: e.ingresaron, personas: e.personas })));
+    ORDER BY e.archivado, COALESCE(e.desde, e.creado) DESC`,
+    [c],
+  );
+  res.json(filas.filter((e) => eventoPermitido(req, e)).map((e) => ({ ...eventoPublico(e), total: e.total, activos: e.activos, ingresaron: e.ingresaron, personas: e.personas })));
 });
 
 function datosEvento(b) {
@@ -214,17 +238,21 @@ function datosEvento(b) {
 }
 
 r.post('/eventos', can('invitados.gestionar'), async (req, res) => {
+  const c = clienteActual(req, res);
+  if (!c) return;
+  if (req.user.eventos.length) return bad(res, 'Tu usuario está limitado a algunos eventos: no puede crear eventos nuevos', 403);
   const { e, error } = datosEvento(req.body);
   if (error) return bad(res, error);
   const row = await one(
-    'INSERT INTO eventos (nombre, desde, hasta, lugar, puertas, mensaje) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
-    [e.nombre, e.desde, e.hasta, e.lugar, e.puertas, e.mensaje],
+    'INSERT INTO eventos (cliente_id, nombre, desde, hasta, lugar, puertas, mensaje) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
+    [c, e.nombre, e.desde, e.hasta, e.lugar, e.puertas, e.mensaje],
   );
   await log(req, 'evento.crear', e.nombre);
   res.status(201).json(eventoPublico(row));
 });
 
 r.put('/eventos/:id', can('invitados.gestionar'), async (req, res) => {
+  if (!(await eventoAccesible(req, req.params.id))) return bad(res, 'Evento inexistente', 404);
   const { e, error } = datosEvento(req.body);
   if (error) return bad(res, error);
   const row = await one(
@@ -238,6 +266,7 @@ r.put('/eventos/:id', can('invitados.gestionar'), async (req, res) => {
 
 // Archivado: deja de ofrecerse en la puerta, pero conserva invitados e historial para consultar o exportar.
 r.post('/eventos/:id/archivar', can('invitados.gestionar'), async (req, res) => {
+  if (!(await eventoAccesible(req, req.params.id))) return bad(res, 'Evento inexistente', 404);
   const archivar = req.body.archivar !== false;
   const row = await one('UPDATE eventos SET archivado = $2 WHERE id = $1 RETURNING *', [req.params.id, archivar]);
   if (!row) return bad(res, 'Evento inexistente', 404);
@@ -247,8 +276,8 @@ r.post('/eventos/:id/archivar', can('invitados.gestionar'), async (req, res) => 
 
 // Trae invitados de otro evento (por ejemplo, la misma lista para el segundo día). Cada copia tiene su propio QR.
 r.post('/eventos/:id/copiar', can('invitados.gestionar'), async (req, res) => {
-  const destino = await leerEvento(req.params.id);
-  const origen = await leerEvento(req.body.desde_id);
+  const destino = await eventoAccesible(req, req.params.id);
+  const origen = await eventoAccesible(req, req.body.desde_id);
   if (!destino || !origen) return bad(res, 'Evento inexistente', 404);
   if (origen.id === destino.id) return bad(res, 'Elegí otro evento como origen');
   const resultado = await tx(async (t) => {
@@ -272,7 +301,7 @@ r.post('/eventos/:id/copiar', can('invitados.gestionar'), async (req, res) => {
 
 // Eliminar un evento borra sus invitados y su historial (privacidad al terminar). Con invitados, se confirma con el nombre.
 r.delete('/eventos/:id', can('invitados.gestionar'), async (req, res) => {
-  const ev = await leerEvento(req.params.id);
+  const ev = await eventoAccesible(req, req.params.id);
   if (!ev) return bad(res, 'Evento inexistente', 404);
   const { n } = await one('SELECT COUNT(*)::int AS n FROM invitados WHERE evento_id = $1', [ev.id]);
   if (n && txt(req.body.confirmar).toLowerCase() !== ev.nombre.trim().toLowerCase()) {
@@ -312,12 +341,15 @@ r.get('/invitados', can('invitados.ver'), async (req, res) => {
 });
 
 r.get('/invitados/:id/qr', can('invitados.gestionar'), async (req, res) => {
-  const inv = await one(
-    'SELECT id, evento_id, token, nombre, apellido, telefono, email, tipo, mesa, acompanantes, dni, anulado FROM invitados WHERE id = $1',
-    [req.params.id],
-  );
+  const inv = await invitadoAccesible(req, req.params.id);
   if (!inv) return bad(res, 'Invitado inexistente', 404);
-  res.json({ ...inv, tipo_color: (await coloresTipos())[inv.tipo] || '#64748b', evento: eventoPublico(await leerEvento(inv.evento_id)) });
+  const ev = await leerEvento(inv.evento_id);
+  const { id, evento_id, token, nombre, apellido, telefono, email, tipo, mesa, acompanantes, dni, anulado } = inv;
+  res.json({
+    ...{ id, evento_id, token, nombre, apellido, telefono, email, tipo, mesa, acompanantes, dni, anulado },
+    tipo_color: (await coloresTipos(ev.cliente_id))[inv.tipo] || '#64748b',
+    evento: eventoPublico(ev),
+  });
 });
 
 // Para el PDF masivo de entradas: tokens de los invitados pedidos (o de todos los activos del evento).
@@ -327,9 +359,9 @@ r.post('/invitados/qr-lote', can('invitados.gestionar'), async (req, res) => {
   const ids = new Set((Array.isArray(req.body.ids) ? req.body.ids : []).map(Number).filter(Number.isInteger));
   const filas = await query(
     `SELECT i.id, i.token, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, COALESCE(t.color, '#64748b') AS tipo_color
-     FROM invitados i LEFT JOIN tipos_entrada t ON t.nombre = i.tipo
+     FROM invitados i LEFT JOIN tipos_entrada t ON t.nombre = i.tipo AND t.cliente_id = $2
      WHERE i.evento_id = $1 AND NOT i.anulado ORDER BY i.apellido, i.nombre`,
-    [ev.id],
+    [ev.id, ev.cliente_id],
   );
   res.json(ids.size ? filas.filter((f) => ids.has(f.id)) : filas);
 });
@@ -362,7 +394,7 @@ const dniOcupado = async (eventoId, dni, exceptoId = 0) =>
 r.post('/invitados', can('invitados.gestionar'), async (req, res) => {
   const ev = await eventoPedido(req, res);
   if (!ev) return;
-  const { i, error } = datosInvitado(req.body, (await leerTipos()).map((t) => t.nombre));
+  const { i, error } = datosInvitado(req.body, (await leerTipos(ev.cliente_id)).map((t) => t.nombre));
   if (error) return bad(res, error);
   const otro = await dniOcupado(ev.id, i.dni);
   if (otro) return bad(res, `En este evento ya está ${otro.apellido}, ${otro.nombre} con el DNI ${i.dni}`, 409);
@@ -377,13 +409,13 @@ r.post('/invitados', can('invitados.gestionar'), async (req, res) => {
 
 // Edición; con evento_id distinto, mueve al invitado a otro evento (si todavía no ingresó).
 r.put('/invitados/:id', can('invitados.gestionar'), async (req, res) => {
-  const actual = await one('SELECT * FROM invitados WHERE id = $1', [req.params.id]);
+  const actual = await invitadoAccesible(req, req.params.id);
   if (!actual) return bad(res, 'Invitado inexistente', 404);
-  const { i, error } = datosInvitado(req.body, (await leerTipos()).map((t) => t.nombre));
+  const { i, error } = datosInvitado(req.body, (await leerTipos(req.clienteId)).map((t) => t.nombre));
   if (error) return bad(res, error);
   let eventoId = actual.evento_id;
   if (req.body.evento_id && Number(req.body.evento_id) !== actual.evento_id) {
-    const destino = await leerEvento(req.body.evento_id);
+    const destino = await eventoAccesible(req, req.body.evento_id);
     if (!destino) return bad(res, 'Evento inexistente', 404);
     if (actual.ingreso) return bad(res, 'Ya ingresó a su evento: no se puede mover a otro');
     eventoId = destino.id;
@@ -402,6 +434,7 @@ r.put('/invitados/:id', can('invitados.gestionar'), async (req, res) => {
 
 // Baja: anula la entrada (el QR deja de servir) pero conserva el historial. También permite reactivar.
 r.post('/invitados/:id/anular', can('invitados.gestionar'), async (req, res) => {
+  if (!(await invitadoAccesible(req, req.params.id))) return bad(res, 'Invitado inexistente', 404);
   const anular = req.body.anular !== false;
   const row = await one('UPDATE invitados SET anulado = $2, actualizado = now() WHERE id = $1 RETURNING *', [req.params.id, anular]);
   if (!row) return bad(res, 'Invitado inexistente', 404);
@@ -410,6 +443,7 @@ r.post('/invitados/:id/anular', can('invitados.gestionar'), async (req, res) => 
 });
 
 r.post('/invitados/:id/regenerar', can('invitados.gestionar'), async (req, res) => {
+  if (!(await invitadoAccesible(req, req.params.id))) return bad(res, 'Invitado inexistente', 404);
   const row = await one('UPDATE invitados SET token = $2, actualizado = now() WHERE id = $1 RETURNING *', [req.params.id, nuevoToken()]);
   if (!row) return bad(res, 'Invitado inexistente', 404);
   await log(req, 'invitado.regenerar_qr', `${nombreInv(row)}: el QR anterior quedó inválido`);
@@ -417,6 +451,7 @@ r.post('/invitados/:id/regenerar', can('invitados.gestionar'), async (req, res) 
 });
 
 r.post('/invitados/:id/revertir', can('invitados.gestionar'), async (req, res) => {
+  if (!(await invitadoAccesible(req, req.params.id))) return bad(res, 'Invitado inexistente', 404);
   const row = await one(
     `UPDATE invitados SET ingreso = NULL, ingreso_puerta = '', ingreso_por = NULL, ingreso_offline = FALSE, actualizado = now()
      WHERE id = $1 RETURNING *`,
@@ -428,7 +463,7 @@ r.post('/invitados/:id/revertir', can('invitados.gestionar'), async (req, res) =
 });
 
 r.delete('/invitados/:id', can('invitados.gestionar'), async (req, res) => {
-  const row = await one('SELECT * FROM invitados WHERE id = $1', [req.params.id]);
+  const row = await invitadoAccesible(req, req.params.id);
   if (!row) return bad(res, 'Invitado inexistente', 404);
   if (row.ingreso) return bad(res, 'Ya ingresó: anulalo en lugar de eliminarlo para conservar el registro');
   await query('DELETE FROM invitados WHERE id = $1', [row.id]);
@@ -443,7 +478,7 @@ r.post('/invitados/importar', can('invitados.gestionar'), async (req, res) => {
   if (!ev) return;
   const filas = (Array.isArray(req.body.filas) ? req.body.filas : []).slice(0, 5000);
   const probar = req.body.probar === true;
-  const tipos = (await leerTipos()).map((t) => t.nombre);
+  const tipos = (await leerTipos(ev.cliente_id)).map((t) => t.nombre);
   const existentes = new Set((await query('SELECT dni FROM invitados WHERE evento_id = $1', [ev.id])).map((f) => f.dni));
   const vistos = new Set();
   const validos = [];
@@ -473,20 +508,30 @@ r.post('/invitados/importar', can('invitados.gestionar'), async (req, res) => {
   res.json({ validos: validos.length, importados: probar ? 0 : validos.length, errores, duplicados });
 });
 
-// ───────── Tipos de entrada (ABM, comunes a todos los eventos) ─────────
+// ───────── Tipos de entrada (ABM de cada cliente, comunes a todos sus eventos) ─────────
+
+// Invitados de los eventos del cliente (para contar y renombrar tipos sin tocar otros clientes).
+const INV_DEL_CLIENTE = 'evento_id IN (SELECT id FROM eventos WHERE cliente_id = $CLI)';
 
 r.get('/tipos', can('invitados.ver'), async (req, res) => {
+  const c = clienteActual(req, res);
+  if (!c) return;
   res.json(
-    await query(`
-      SELECT t.id, t.nombre, t.color, t.orden,
-             COUNT(i.id)::int AS total,
-             COUNT(i.id) FILTER (WHERE i.ingreso IS NOT NULL)::int AS ingresaron,
-             COUNT(i.id) FILTER (WHERE i.ingreso IS NULL AND NOT i.anulado)::int AS pendientes,
-             COUNT(i.id) FILTER (WHERE i.anulado)::int AS anulados
-      FROM tipos_entrada t LEFT JOIN invitados i ON i.tipo = t.nombre
-      GROUP BY t.id ORDER BY t.orden, t.nombre`),
+    await query(
+      `SELECT t.id, t.nombre, t.color, t.orden,
+              COUNT(i.id)::int AS total,
+              COUNT(i.id) FILTER (WHERE i.ingreso IS NOT NULL)::int AS ingresaron,
+              COUNT(i.id) FILTER (WHERE i.ingreso IS NULL AND NOT i.anulado)::int AS pendientes,
+              COUNT(i.id) FILTER (WHERE i.anulado)::int AS anulados
+       FROM tipos_entrada t LEFT JOIN invitados i ON i.tipo = t.nombre AND i.${INV_DEL_CLIENTE.replace('$CLI', '$1')}
+       WHERE t.cliente_id = $1
+       GROUP BY t.id ORDER BY t.orden, t.nombre`,
+      [c],
+    ),
   );
 });
+
+const tipoDe = (id, c) => one('SELECT * FROM tipos_entrada WHERE id = $1 AND cliente_id = $2', [Number(id) || 0, c]);
 
 function datosTipo(b) {
   const t = {
@@ -498,30 +543,45 @@ function datosTipo(b) {
   return { t };
 }
 
-// Evita "VIP" y "vip" como tipos distintos.
-const nombreTipoOcupado = async (nombre, exceptoId = 0) =>
-  !!(await one('SELECT 1 FROM tipos_entrada WHERE lower(nombre) = lower($1) AND id <> $2', [nombre, exceptoId]));
+// Evita "VIP" y "vip" como tipos distintos dentro del cliente.
+const nombreTipoOcupado = async (c, nombre, exceptoId = 0) =>
+  !!(await one('SELECT 1 FROM tipos_entrada WHERE cliente_id = $1 AND lower(nombre) = lower($2) AND id <> $3', [c, nombre, exceptoId]));
 
 r.post('/tipos', can('invitados.gestionar'), async (req, res) => {
+  const c = clienteActual(req, res);
+  if (!c) return;
   const { t, error } = datosTipo(req.body);
   if (error) return bad(res, error);
-  if (await nombreTipoOcupado(t.nombre)) return bad(res, `Ya existe el tipo "${t.nombre}"`, 409);
-  const row = await one('INSERT INTO tipos_entrada (nombre, color, orden) VALUES ($1, $2, $3) RETURNING *', [t.nombre, t.color, t.orden]);
+  if (await nombreTipoOcupado(c, t.nombre)) return bad(res, `Ya existe el tipo "${t.nombre}"`, 409);
+  const row = await one('INSERT INTO tipos_entrada (cliente_id, nombre, color, orden) VALUES ($1, $2, $3, $4) RETURNING *', [
+    c,
+    t.nombre,
+    t.color,
+    t.orden,
+  ]);
   await log(req, 'tipo_entrada.crear', t.nombre);
   res.status(201).json(row);
 });
 
 // Al renombrar, los invitados de ese tipo pasan al nombre nuevo en la misma transacción.
 r.put('/tipos/:id', can('invitados.gestionar'), async (req, res) => {
-  const actual = await one('SELECT * FROM tipos_entrada WHERE id = $1', [req.params.id]);
+  const c = clienteActual(req, res);
+  if (!c) return;
+  const actual = await tipoDe(req.params.id, c);
   if (!actual) return bad(res, 'Tipo inexistente', 404);
   const { t, error } = datosTipo(req.body);
   if (error) return bad(res, error);
-  if (await nombreTipoOcupado(t.nombre, actual.id)) return bad(res, `Ya existe el tipo "${t.nombre}"`, 409);
+  if (await nombreTipoOcupado(c, t.nombre, actual.id)) return bad(res, `Ya existe el tipo "${t.nombre}"`, 409);
   const movidos = await tx(async (q) => {
     await q.query('UPDATE tipos_entrada SET nombre = $1, color = $2, orden = $3 WHERE id = $4', [t.nombre, t.color, t.orden, actual.id]);
     if (t.nombre === actual.nombre) return 0;
-    return (await q.query('UPDATE invitados SET tipo = $1, actualizado = now() WHERE tipo = $2 RETURNING id', [t.nombre, actual.nombre])).length;
+    return (
+      await q.query(`UPDATE invitados SET tipo = $1, actualizado = now() WHERE tipo = $2 AND ${INV_DEL_CLIENTE.replace('$CLI', '$3')} RETURNING id`, [
+        t.nombre,
+        actual.nombre,
+        c,
+      ])
+    ).length;
   });
   await log(req, 'tipo_entrada.editar', t.nombre === actual.nombre ? t.nombre : `${actual.nombre} → ${t.nombre} (${movidos} invitados actualizados)`);
   res.json({ ok: true, movidos });
@@ -529,21 +589,31 @@ r.put('/tipos/:id', can('invitados.gestionar'), async (req, res) => {
 
 // Pasa todos los invitados de un tipo a otro (por ejemplo, antes de eliminarlo).
 r.post('/tipos/:id/reasignar', can('invitados.gestionar'), async (req, res) => {
-  const origen = await one('SELECT * FROM tipos_entrada WHERE id = $1', [req.params.id]);
-  const destino = await one('SELECT * FROM tipos_entrada WHERE id = $1', [Number(req.body.destino_id) || 0]);
+  const c = clienteActual(req, res);
+  if (!c) return;
+  const origen = await tipoDe(req.params.id, c);
+  const destino = await tipoDe(req.body.destino_id, c);
   if (!origen || !destino) return bad(res, 'Tipo inexistente', 404);
   if (origen.id === destino.id) return bad(res, 'Elegí un tipo distinto');
-  const movidos = (await query('UPDATE invitados SET tipo = $1, actualizado = now() WHERE tipo = $2 RETURNING id', [destino.nombre, origen.nombre])).length;
+  const movidos = (
+    await query(`UPDATE invitados SET tipo = $1, actualizado = now() WHERE tipo = $2 AND ${INV_DEL_CLIENTE.replace('$CLI', '$3')} RETURNING id`, [
+      destino.nombre,
+      origen.nombre,
+      c,
+    ])
+  ).length;
   await log(req, 'tipo_entrada.reasignar', `${movidos} invitados de ${origen.nombre} a ${destino.nombre}`);
   res.json({ movidos });
 });
 
 r.delete('/tipos/:id', can('invitados.gestionar'), async (req, res) => {
-  const tipo = await one('SELECT * FROM tipos_entrada WHERE id = $1', [req.params.id]);
+  const c = clienteActual(req, res);
+  if (!c) return;
+  const tipo = await tipoDe(req.params.id, c);
   if (!tipo) return bad(res, 'Tipo inexistente', 404);
-  const { n } = await one('SELECT COUNT(*)::int AS n FROM invitados WHERE tipo = $1', [tipo.nombre]);
+  const { n } = await one(`SELECT COUNT(*)::int AS n FROM invitados WHERE tipo = $1 AND ${INV_DEL_CLIENTE.replace('$CLI', '$2')}`, [tipo.nombre, c]);
   if (n) return bad(res, `Tiene ${n} invitado(s) asignados: reasignalos a otro tipo antes de eliminarlo`, 409);
-  const { quedan } = await one('SELECT COUNT(*)::int AS quedan FROM tipos_entrada');
+  const { quedan } = await one('SELECT COUNT(*)::int AS quedan FROM tipos_entrada WHERE cliente_id = $1', [c]);
   if (quedan <= 1) return bad(res, 'Tiene que quedar al menos un tipo de entrada');
   await query('DELETE FROM tipos_entrada WHERE id = $1', [tipo.id]);
   await log(req, 'tipo_entrada.eliminar', tipo.nombre);
@@ -600,7 +670,7 @@ r.get('/puerta/buscar', can('puerta.escanear'), async (req, res) => {
      ORDER BY i.apellido, i.nombre LIMIT 20`,
     dni.length >= 3 ? [ev.id, `%${sinAcentos}%`, `%${dni}%`] : [ev.id, `%${sinAcentos}%`],
   );
-  const colores = await coloresTipos();
+  const colores = await coloresTipos(ev.cliente_id);
   res.json(filas.map(({ email, telefono, ...f }) => ({ ...f, tipo_color: colores[f.tipo] || '#64748b' })));
 });
 
@@ -610,7 +680,7 @@ r.get('/puerta/offline', can('puerta.escanear'), async (req, res) => {
   const ev = await eventoPedido(req, res);
   if (!ev) return;
   const filas = await query('SELECT * FROM invitados WHERE evento_id = $1', [ev.id]);
-  const colores = await coloresTipos();
+  const colores = await coloresTipos(ev.cliente_id);
   res.set('Cache-Control', 'no-store');
   res.json({
     evento_id: ev.id,
@@ -640,7 +710,7 @@ r.post('/puerta/sincronizar', can('puerta.escanear'), async (req, res) => {
       resultados.push({ local_id: localId, ...previo, repetido: true });
       continue;
     }
-    const ev = (eventos[it.evento_id] ??= await leerEvento(it.evento_id));
+    const ev = (eventos[it.evento_id] ??= await eventoAccesible(req, it.evento_id));
     if (!ev) {
       resultados.push({ local_id: localId, resultado: 'invalido', detalle: 'El evento ya no existe' });
       continue;

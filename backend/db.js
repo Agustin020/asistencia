@@ -8,6 +8,13 @@ import { TODOS, ROLES_INICIALES } from './permisos.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const SCHEMA = `
+-- Clientes: cada uno ve sólo sus datos (personal, horarios, eventos, invitados, usuarios).
+CREATE TABLE IF NOT EXISTS clientes (
+  id SERIAL PRIMARY KEY,
+  nombre TEXT NOT NULL,
+  activo BOOLEAN NOT NULL DEFAULT TRUE,
+  creado TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS roles (
   id SERIAL PRIMARY KEY,
   nombre TEXT UNIQUE NOT NULL,
@@ -138,6 +145,24 @@ ALTER TABLE invitados ADD COLUMN IF NOT EXISTS evento_id INT REFERENCES eventos(
 ALTER TABLE escaneos ADD COLUMN IF NOT EXISTS evento_id INT REFERENCES eventos(id) ON DELETE CASCADE;
 CREATE UNIQUE INDEX IF NOT EXISTS invitados_evento_dni_uq ON invitados(evento_id, dni);
 CREATE INDEX IF NOT EXISTS escaneos_evento_idx ON escaneos(evento_id);
+-- Cliente de cada dato. Los usuarios sin cliente son administradores generales (ven todos).
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS cliente_id INT REFERENCES clientes(id) ON DELETE CASCADE;
+ALTER TABLE personal ADD COLUMN IF NOT EXISTS cliente_id INT REFERENCES clientes(id) ON DELETE CASCADE;
+ALTER TABLE turnos ADD COLUMN IF NOT EXISTS cliente_id INT REFERENCES clientes(id) ON DELETE CASCADE;
+ALTER TABLE eventos ADD COLUMN IF NOT EXISTS cliente_id INT REFERENCES clientes(id) ON DELETE CASCADE;
+ALTER TABLE tipos_entrada ADD COLUMN IF NOT EXISTS cliente_id INT REFERENCES clientes(id) ON DELETE CASCADE;
+ALTER TABLE auditoria ADD COLUMN IF NOT EXISTS cliente_id INT REFERENCES clientes(id) ON DELETE CASCADE;
+CREATE UNIQUE INDEX IF NOT EXISTS personal_cliente_dni_uq ON personal(cliente_id, dni);
+CREATE UNIQUE INDEX IF NOT EXISTS tipos_cliente_nombre_uq ON tipos_entrada(cliente_id, nombre);
+CREATE INDEX IF NOT EXISTS turnos_cliente_idx ON turnos(cliente_id, fecha);
+CREATE INDEX IF NOT EXISTS eventos_cliente_idx ON eventos(cliente_id);
+CREATE INDEX IF NOT EXISTS auditoria_cliente_idx ON auditoria(cliente_id, id);
+-- Usuarios limitados a algunos eventos de su cliente (sin filas = ven todos los eventos del cliente).
+CREATE TABLE IF NOT EXISTS usuario_eventos (
+  usuario_id INT NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+  evento_id INT NOT NULL REFERENCES eventos(id) ON DELETE CASCADE,
+  PRIMARY KEY (usuario_id, evento_id)
+);
 `;
 
 let impl;
@@ -242,6 +267,19 @@ const MIGRACIONES = {
     );
     await query('ALTER TABLE invitados DROP CONSTRAINT IF EXISTS invitados_dni_key');
     await query("DELETE FROM ajustes WHERE clave IN ('qr_desde', 'qr_hasta', 'puertas', 'mensaje')");
+  },
+  // Varios clientes: todo lo que existía pasa a un cliente inicial. Los administradores (rol de sistema)
+  // quedan como administradores generales, sin cliente; el resto de los usuarios, en ese cliente.
+  async clientes_v1() {
+    let cli = await one('SELECT id FROM clientes ORDER BY id LIMIT 1');
+    if (!cli) cli = await one('INSERT INTO clientes (nombre) VALUES ($1) RETURNING id', [process.env.EVENT_NAME || 'Cliente principal']);
+    for (const tabla of ['personal', 'turnos', 'eventos', 'tipos_entrada', 'auditoria']) {
+      await query(`UPDATE ${tabla} SET cliente_id = $1 WHERE cliente_id IS NULL`, [cli.id]);
+    }
+    await query('UPDATE usuarios SET cliente_id = $1 WHERE cliente_id IS NULL AND rol_id NOT IN (SELECT id FROM roles WHERE sistema)', [cli.id]);
+    // El DNI y el nombre de tipo pasan a ser únicos dentro de cada cliente.
+    await query('ALTER TABLE personal DROP CONSTRAINT IF EXISTS personal_dni_key');
+    await query('ALTER TABLE tipos_entrada DROP CONSTRAINT IF EXISTS tipos_entrada_nombre_key');
   },
 };
 

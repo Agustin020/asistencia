@@ -14,7 +14,11 @@ export const PERMISOS = {
   'invitados.ver': 'Ver invitados, panel de ingresos e historial de escaneos',
   'invitados.gestionar': 'Alta, baja y edición de invitados, importación, QR y ajustes',
   'puerta.escanear': 'Escanear QR y registrar ingresos en la puerta',
+  'clientes.gestionar': 'Administrar clientes (sólo administradores generales)',
 };
+
+// Permisos que sólo tienen sentido para administradores generales: a un usuario de un cliente se le quitan siempre.
+export const SOLO_PLATAFORMA = ['roles.gestionar', 'clientes.gestionar'];
 
 export const TODOS = Object.keys(PERMISOS);
 
@@ -23,7 +27,7 @@ export const ROLES_INICIALES = [
   {
     nombre: 'Jefe',
     descripcion: 'Gestiona personal, horarios, usuarios y asistencia',
-    permisos: TODOS.filter((p) => p !== 'roles.gestionar'),
+    permisos: TODOS.filter((p) => !['roles.gestionar', 'clientes.gestionar'].includes(p)),
   },
   {
     nombre: 'Supervisor',

@@ -16,19 +16,25 @@ const store = {
 const S = {
   token: store.get('asis_token'),
   user: null,
-  evento: 'Mendotaku',
+  app: 'Mendotaku', // nombre de la aplicación (pantalla de ingreso)
+  evento: 'Mendotaku', // nombre que se muestra adentro: el del cliente
+  clienteId: Number(store.get('cliente_sel')) || null, // cliente elegido por un administrador general
+  clientes: [],
   timer: null,
   ctl: { fecha: null, turno: 'todos', estado: 'todos', q: '', data: null, firma: '', pendientes: 0 },
 };
 
 const can = (p) => !!S.user?.permisos.includes(p);
 
+// Un administrador general trabaja sobre el cliente que eligió arriba; el servidor lo recibe en este encabezado.
+const encabezadoCliente = () => (S.user?.plataforma && S.clienteId ? { 'X-Cliente': String(S.clienteId) } : {});
+
 async function api(path, { method = 'GET', body } = {}) {
   let res;
   try {
     res = await fetch('/api' + path, {
       method,
-      headers: { 'Content-Type': 'application/json', ...(S.token ? { Authorization: 'Bearer ' + S.token } : {}) },
+      headers: { 'Content-Type': 'application/json', ...(S.token ? { Authorization: 'Bearer ' + S.token } : {}), ...encabezadoCliente() },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
@@ -270,6 +276,7 @@ const NAV = [
   ['usuarios', 'Usuarios', 'usuarios.gestionar'],
   ['roles', 'Roles y permisos', 'roles.gestionar'],
   ['actividad', 'Actividad', 'auditoria.ver'],
+  ['clientes', 'Clientes', 'clientes.gestionar'],
 ];
 
 const VISTAS = {
@@ -280,7 +287,22 @@ const VISTAS = {
   roles: vistaRoles,
   actividad: vistaActividad,
   cuenta: vistaCuenta,
+  clientes: vistaClientes,
 };
+
+// Al cambiar de cliente se descarta todo lo que se había cargado del anterior.
+function olvidarDatosCliente() {
+  S.inv = null;
+  S.esc = null;
+  Object.assign(S.ctl, { fecha: null, turno: 'todos', data: null, firma: '' });
+}
+
+function cambiarCliente(id) {
+  S.clienteId = id;
+  store.set('cliente_sel', id ? String(id) : null);
+  olvidarDatosCliente();
+  render();
+}
 
 async function render() {
   clearInterval(S.timer);
@@ -300,8 +322,23 @@ async function render() {
     }
     if (!S.user) return e.offline ? ($('#app').innerHTML = `<div class="cargando">${esc(e.message)}. Reintentá en unos segundos.</div>`) : undefined;
   }
+  // Administrador general: lista de clientes y cliente con el que trabaja.
+  if (S.user.plataforma && can('clientes.gestionar')) {
+    try {
+      S.clientes = await api('/clientes');
+    } catch { /* sin conexión: se mantiene la última lista */ }
+    if (!S.clientes.some((x) => x.id === S.clienteId)) {
+      S.clienteId = (S.clientes.find((x) => x.activo) || S.clientes[0])?.id ?? null;
+      store.set('cliente_sel', S.clienteId ? String(S.clienteId) : null);
+    }
+  }
+  const clienteSel = S.clientes.find((x) => x.id === S.clienteId);
+  S.evento = (S.user.plataforma ? clienteSel?.nombre : S.user.cliente) || S.app;
+
   const items = NAV.filter(([, , p]) => can(p));
   let ruta = location.hash.replace(/^#\/?/, '');
+  // Sin cliente elegido, un administrador general sólo puede ir a lo que no depende de un cliente.
+  if (S.user.plataforma && !S.clienteId && !['clientes', 'usuarios', 'roles', 'cuenta'].includes(ruta)) ruta = 'clientes';
   if (ruta !== 'cuenta' && !items.some(([r]) => r === ruta)) {
     ruta = items[0]?.[0] || 'cuenta';
     history.replaceState(null, '', `#/${ruta}`); // la dirección refleja la pantalla real, sin volver a renderizar
@@ -313,13 +350,19 @@ async function render() {
       <button class="hamb" type="button" aria-label="Abrir menú" aria-expanded="false">
         <span class="hamb-ico">☰</span><span class="hamb-txt">${esc(actual)}</span>
       </button>
-      <div class="brand">🛡️ ${esc(S.evento)}</div>
+      <div class="brand">🛡️ ${
+        S.user.plataforma && S.clientes.length
+          ? `<select class="sel-cliente" id="selCliente" aria-label="Cliente con el que trabajás">${S.clientes
+              .map((x) => `<option value="${x.id}" ${x.id === S.clienteId ? 'selected' : ''}>${esc(x.nombre)}${x.activo ? '' : ' (baja)'}</option>`)
+              .join('')}</select>`
+          : esc(S.evento)
+      }</div>
       <div class="tabs">${items.map(([r, l]) => `<a href="#/${r}" class="${r === ruta ? 'on' : ''}">${l}</a>`).join('')}</div>
       ${botonTema()}
       <div class="usr">
         <button class="usrbtn" type="button">${esc(S.user.nombre)} ▾</button>
         <div class="menu" hidden>
-          <div class="mi-rol">${esc(S.user.usuario)} · ${esc(S.user.rol)}</div>
+          <div class="mi-rol">${esc(S.user.usuario)} · ${esc(S.user.rol)}${S.user.plataforma ? ' · administrador general' : ` · ${esc(S.user.cliente)}`}</div>
           <a href="#/cuenta">Cambiar mi contraseña</a>
           <button type="button" data-salir>Cerrar sesión</button>
         </div>
@@ -327,7 +370,7 @@ async function render() {
     </nav>
     <div class="drawer-bg" hidden></div>
     <aside class="drawer" hidden aria-label="Menú">
-      <div class="drawer-user"><b>${esc(S.user.nombre)}</b><small>${esc(S.user.usuario)} · ${esc(S.user.rol)}</small></div>
+      <div class="drawer-user"><b>${esc(S.user.nombre)}</b><small>${esc(S.user.usuario)} · ${esc(S.user.rol)}${S.user.plataforma ? ' · administrador general' : ` · ${esc(S.user.cliente)}`}</small></div>
       ${items.map(([r, l]) => `<a href="#/${r}" class="${r === ruta ? 'on' : ''}">${l}</a>`).join('')}
       <hr>
       <a href="#/cuenta" class="${ruta === 'cuenta' ? 'on' : ''}">Cambiar mi contraseña</a>
@@ -347,6 +390,7 @@ async function render() {
   drawer.onclick = (e) => e.target.closest('a') && abrirDrawer(false);
   document.onclick = () => (menu.hidden = true);
   $$('[data-salir]').forEach((b) => (b.onclick = salir));
+  $('#selCliente') && ($('#selCliente').onchange = (e) => cambiarCliente(Number(e.target.value)));
   try {
     await VISTAS[ruta]();
   } catch (e) {
@@ -360,7 +404,7 @@ function vistaLogin() {
       ${botonTema()}
       <form class="login" id="loginForm" novalidate>
         <div class="logo">🛡️</div>
-        <h1>${esc(S.evento)}</h1>
+        <h1>${esc(S.app)}</h1>
         <p>Control de asistencia · Seguridad</p>
         <label class="field"><span>Usuario</span><input name="usuario" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
         <label class="field"><span>Contraseña</span><input name="password" type="password" autocomplete="current-password"></label>
@@ -378,6 +422,14 @@ function vistaLogin() {
     $('.err', f).textContent = '';
     try {
       const r = await api('/auth/login', { method: 'POST', body: { usuario: f.usuario.value, password: f.password.value } });
+      let anterior = null;
+      try { anterior = JSON.parse(store.get('asis_user'))?.id; } catch { /* sin usuario previo */ }
+      if (anterior !== r.user.id) {
+        // Otro usuario en este navegador: nada de lo guardado del anterior (listas de la puerta, cliente elegido) le sirve.
+        try { Object.keys(localStorage).filter((k) => k.startsWith('puerta_') || k === 'cliente_sel' || k === 'inv_evento').forEach((k) => localStorage.removeItem(k)); } catch { /* sin almacenamiento */ }
+        S.clienteId = null;
+        olvidarDatosCliente();
+      }
       S.token = r.token;
       S.user = r.user;
       store.set('asis_token', r.token);
@@ -1489,14 +1541,29 @@ function modalImportar() {
 
 async function vistaUsuarios() {
   const v = $('#view');
-  const [usuarios, roles] = await Promise.all([api('/usuarios'), api('/roles')]);
+  const general = S.user.plataforma;
+  const conCliente = !general || !!S.clienteId;
+  // Eventos del cliente, para limitar a un usuario a algunos de ellos.
+  const puedeVerEventos = conCliente && (can('invitados.ver') || can('puerta.escanear'));
+  const [usuarios, roles, eventos] = await Promise.all([api('/usuarios'), api('/roles'), puedeVerEventos ? api('/eventos').catch(() => []) : []]);
+  const nombreEv = new Map(eventos.map((e) => [e.id, e.nombre]));
+  const alcance = (u) =>
+    !u.cliente_id
+      ? '<span class="b warn">Administrador general</span>'
+      : u.eventos.length
+        ? `<span class="b gray">Sólo: ${esc(u.eventos.map((id) => nombreEv.get(id) || `evento ${id}`).join(', '))}</span>`
+        : '';
   v.innerHTML = `<div class="page">
-    <div class="page-head"><h1>Usuarios</h1><button class="btn primary" id="nuevo">+ Nuevo usuario</button></div>
-    <p class="hint" style="margin-bottom:12px">Sólo jefes y supervisores usan el sistema. El personal de seguridad no tiene acceso.</p>
+    <div class="page-head"><h1>Usuarios${general && S.clienteId ? ` · ${esc(S.evento)}` : ''}</h1><button class="btn primary" id="nuevo">+ Nuevo usuario</button></div>
+    <p class="hint" style="margin-bottom:12px">${
+      general
+        ? 'Ves los usuarios del cliente elegido arriba y a los administradores generales. Los usuarios de un cliente sólo ven los datos de ese cliente.'
+        : 'Sólo jefes, supervisores y operadores de puerta usan el sistema. Cada usuario ve sólo los datos de este cliente.'
+    }</p>
     <div class="cards" id="lista">${usuarios
       .map(
         (u) => `<div class="card ${u.activo ? '' : 'inactivo'}" data-id="${u.id}">
-        <div class="main"><div class="t">${esc(u.nombre)} <span class="chip">${esc(u.rol)}</span>
+        <div class="main"><div class="t">${esc(u.nombre)} <span class="chip">${esc(u.rol)}</span> ${alcance(u)}
           ${u.activo ? '' : '<span class="b gray">Inactivo</span>'}${u.id === S.user.id ? '<span class="b ok">Vos</span>' : ''}</div>
           <div class="d">Usuario: ${esc(u.usuario)}</div></div>
         <div class="acts"><button class="btn sm" data-act="editar">Editar</button>
@@ -1504,26 +1571,46 @@ async function vistaUsuarios() {
       </div>`,
       )
       .join('')}</div></div>`;
-  const opcionesRol = roles
-    .filter((r) => !r.sistema || can('roles.gestionar'))
-    .map((r) => ({ value: r.id, label: r.nombre }));
-  const form = (u) =>
+  const opcionesRol = roles.filter((r) => !r.sistema || can('roles.gestionar')).map((r) => ({ value: r.id, label: r.nombre }));
+  const checksEventos = (u) =>
+    eventos.length
+      ? `<div class="perm-grp" id="uEventos"><h4>Eventos que puede ver</h4>
+          <p class="hint">Sin marcar ninguno, ve todos los eventos del cliente. Marcá algunos para limitarlo (por ejemplo, un operador contratado para una sola fecha).</p>
+          ${eventos
+            .map((e) => `<label><input type="checkbox" name="ev" value="${e.id}" ${u?.eventos?.includes(e.id) ? 'checked' : ''}><span>${esc(etiquetaEvento(e))}</span></label>`)
+            .join('')}</div>`
+      : '';
+  const form = (u) => {
+    const esGeneral = u ? !u.cliente_id : false;
     formModal({
-      title: u ? 'Editar usuario' : 'Nuevo usuario',
+      title: u ? 'Editar usuario' : general && !S.clienteId ? 'Nuevo administrador general' : `Nuevo usuario${general ? ` · ${S.evento}` : ''}`,
       fields: [
         { name: 'usuario', label: 'Usuario (para ingresar)', value: u?.usuario, required: !u, readonly: !!u, attrs: 'autocapitalize="none" autocomplete="off"' },
         { name: 'nombre', label: 'Nombre y apellido', value: u?.nombre, required: true },
         { name: 'rol_id', label: 'Rol', type: 'select', value: u?.rol_id ?? roles.find((r) => r.nombre === 'Supervisor')?.id, options: opcionesRol },
         { name: 'password', label: u ? 'Nueva contraseña (vacío = no cambiar)' : 'Contraseña', type: 'password', required: !u, attrs: 'autocomplete="new-password"', hint: 'Mínimo 6 caracteres.' },
         { name: 'activo', label: 'Usuario activo (puede ingresar)', type: 'checkbox', value: u ? u.activo : true },
+        ...(general && !u
+          ? [{ name: 'plataforma', label: 'Administrador general (ve y gestiona todos los clientes)', type: 'checkbox', value: !S.clienteId, disabled: !S.clienteId }]
+          : []),
       ],
-      onSubmit: async (val, close) => {
-        await api(u ? `/usuarios/${u.id}` : '/usuarios', { method: u ? 'PUT' : 'POST', body: { ...val, rol_id: Number(val.rol_id) } });
+      extra: esGeneral ? '' : checksEventos(u),
+      onMount: (f) => {
+        // Un administrador general no se limita a eventos de un cliente.
+        const sync = () => $('#uEventos', f) && ($('#uEventos', f).hidden = !!f.plataforma?.checked);
+        f.plataforma && f.plataforma.addEventListener('change', sync);
+        sync();
+      },
+      onSubmit: async (val, close, f) => {
+        const body = { ...val, rol_id: Number(val.rol_id) };
+        if (!esGeneral) body.eventos = $$('input[name=ev]:checked', f).map((i) => Number(i.value));
+        await api(u ? `/usuarios/${u.id}` : '/usuarios', { method: u ? 'PUT' : 'POST', body });
         close();
         toast('Usuario guardado', { tipo: 'ok' });
         vistaUsuarios();
       },
     });
+  };
   $('#nuevo').onclick = () => form();
   $('#lista').onclick = async (e) => {
     const b = e.target.closest('[data-act]');
@@ -1541,9 +1628,96 @@ async function vistaUsuarios() {
   };
 }
 
+// ═════════════════════════ Clientes (sólo administradores generales) ═════════════════════════
+
+async function vistaClientes() {
+  const v = $('#view');
+  const clientes = (S.clientes = await api('/clientes'));
+  v.innerHTML = `<div class="page">
+    <div class="page-head"><h1>Clientes</h1><button class="btn primary" id="cNuevo">+ Nuevo cliente</button></div>
+    <p class="hint" style="margin-bottom:12px">Cada cliente ve sólo sus datos: personal, horarios, eventos, invitados, tipos de entrada y usuarios.
+      Vos, como administrador general, elegís arriba con qué cliente trabajar.</p>
+    ${clientes.length ? '' : '<div class="vacio"><h3>Todavía no hay clientes</h3>Creá el primero con “+ Nuevo cliente”.</div>'}
+    <div class="cards" id="cLista">${clientes
+      .map(
+        (x) => `<div class="card ${x.activo ? '' : 'inactivo'} ${x.id === S.clienteId ? 'ev-actual' : ''}" data-id="${x.id}">
+        <div class="main">
+          <div class="t">${esc(x.nombre)} ${x.activo ? '' : '<span class="b gray">Dado de baja</span>'}${x.id === S.clienteId ? ' <span class="b ok">Trabajando con este</span>' : ''}</div>
+          <div class="d">${x.usuarios} usuario(s) · ${x.eventos} evento(s) · ${x.invitados} invitado(s) · ${x.personal} persona(s) de seguridad</div>
+        </div>
+        <div class="acts">
+          ${x.id === S.clienteId ? '' : '<button class="btn sm primary" data-act="usar">Trabajar con este</button>'}
+          <button class="btn sm" data-act="editar">Editar</button>
+          <button class="btn sm ghost" data-act="baja">${x.activo ? 'Dar de baja' : 'Reactivar'}</button>
+          <button class="btn sm ghost" data-act="borrar">Eliminar</button>
+        </div>
+      </div>`,
+      )
+      .join('')}</div></div>`;
+  $('#cNuevo').onclick = () =>
+    formModal({
+      title: 'Nuevo cliente',
+      fields: [
+        { name: 'nombre', label: 'Nombre del cliente', required: true, placeholder: 'Ej: Productora Andes' },
+        { name: 'usuario', label: 'Usuario de su administrador', required: true, half: true, attrs: 'autocapitalize="none" autocomplete="off"' },
+        { name: 'admin_nombre', label: 'Nombre y apellido', required: true, half: true },
+        { name: 'password', label: 'Contraseña', type: 'password', required: true, attrs: 'autocomplete="new-password"', hint: 'Mínimo 6 caracteres.' },
+      ],
+      extra: '<p class="hint">Ese usuario (rol Jefe) administra el cliente: crea sus eventos, invitados, personal, horarios y usuarios. El cliente arranca con los tipos de entrada General, VIP y Staff.</p>',
+      onSubmit: async (val, close) => {
+        const c = await api('/clientes', { method: 'POST', body: { nombre: val.nombre, admin: { usuario: val.usuario, nombre: val.admin_nombre, password: val.password } } });
+        close();
+        toast(`Cliente “${c.nombre}” creado`, { tipo: 'ok' });
+        cambiarCliente(c.id);
+      },
+    });
+  $('#cLista').onclick = async (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const x = clientes.find((y) => y.id === Number(b.closest('.card').dataset.id));
+    if (b.dataset.act === 'usar') return cambiarCliente(x.id);
+    if (b.dataset.act === 'editar') {
+      return formModal({
+        title: `Editar “${x.nombre}”`,
+        fields: [{ name: 'nombre', label: 'Nombre del cliente', value: x.nombre, required: true }],
+        onSubmit: async (val, close) => {
+          await api(`/clientes/${x.id}`, { method: 'PUT', body: { nombre: val.nombre, activo: x.activo } });
+          close();
+          toast('Cliente guardado', { tipo: 'ok' });
+          render();
+        },
+      });
+    }
+    if (b.dataset.act === 'baja') {
+      if (x.activo && !(await confirmar(`¿Dar de baja a “${x.nombre}”? Sus usuarios no van a poder ingresar; los datos se conservan.`, { ok: 'Dar de baja', peligro: true }))) return;
+      try {
+        await api(`/clientes/${x.id}`, { method: 'PUT', body: { nombre: x.nombre, activo: !x.activo } });
+        toast(x.activo ? 'Cliente dado de baja' : 'Cliente reactivado', { tipo: 'ok' });
+        render();
+      } catch (ex) {
+        toastError(ex);
+      }
+      return;
+    }
+    formModal({
+      title: `Eliminar “${x.nombre}”`,
+      submit: 'Eliminar cliente',
+      fields: [{ name: 'confirmar', label: 'Escribí el nombre del cliente para confirmar', required: true, attrs: 'autocomplete="off"' }],
+      extra: `<p class="hint">Se borra <b>todo</b> lo del cliente: ${x.usuarios} usuario(s), ${x.eventos} evento(s) con sus invitados e historial, y ${x.personal} persona(s) de seguridad con sus horarios. No se puede deshacer. Si sólo querés cortarle el acceso, usá <b>Dar de baja</b>.</p>`,
+      onSubmit: async (val, close) => {
+        await api(`/clientes/${x.id}`, { method: 'DELETE', body: val });
+        close();
+        toast('Cliente eliminado', { tipo: 'ok' });
+        if (S.clienteId === x.id) cambiarCliente(null);
+        else render();
+      },
+    });
+  };
+}
+
 // ═════════════════════════ Roles y permisos ═════════════════════════
 
-const GRUPOS = { asistencia: 'Asistencia', reportes: 'Reportes', turnos: 'Horarios', personal: 'Personal', usuarios: 'Usuarios', roles: 'Roles', auditoria: 'Actividad' };
+const GRUPOS = { asistencia: 'Asistencia', reportes: 'Reportes', turnos: 'Horarios', personal: 'Personal', usuarios: 'Usuarios', roles: 'Roles', auditoria: 'Actividad', invitados: 'Invitados', puerta: 'Puerta', clientes: 'Clientes' };
 
 async function vistaRoles() {
   const v = $('#view');
@@ -1669,6 +1843,6 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 }
 fetch('/api/config')
   .then((r) => r.json())
-  .then((c) => { S.evento = c.evento || S.evento; document.title = `Asistencia · ${S.evento}`; })
+  .then((c) => { S.app = S.evento = c.evento || S.app; document.title = `Asistencia · ${S.app}`; })
   .catch(() => {})
   .finally(render);
