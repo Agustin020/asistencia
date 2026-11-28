@@ -147,6 +147,10 @@ ALTER TABLE escaneos ADD COLUMN IF NOT EXISTS evento_id INT REFERENCES eventos(i
 CREATE UNIQUE INDEX IF NOT EXISTS invitados_evento_dni_parcial_uq ON invitados(evento_id, dni) WHERE dni <> '';
 -- Modo del evento: 'qr' (entradas con QR, tipos y escaneo) o 'simple' (lista para tildar en la puerta).
 ALTER TABLE eventos ADD COLUMN IF NOT EXISTS modo TEXT NOT NULL DEFAULT 'qr';
+-- Etiquetas libres por invitado para agruparlos (Cena, Baile, Prensa, Intendente…). Opcionales.
+ALTER TABLE invitados ADD COLUMN IF NOT EXISTS etiquetas JSONB NOT NULL DEFAULT '[]'::jsonb;
+-- Lista de etiquetas de cada evento, en orden y con color: [{ "nombre": "Cena", "color": "#2563eb" }, …]
+ALTER TABLE eventos ADD COLUMN IF NOT EXISTS etiquetas JSONB NOT NULL DEFAULT '[]'::jsonb;
 CREATE INDEX IF NOT EXISTS escaneos_evento_idx ON escaneos(evento_id);
 -- Cliente de cada dato. Los usuarios sin cliente son administradores generales (ven todos).
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS cliente_id INT REFERENCES clientes(id) ON DELETE CASCADE;
@@ -206,6 +210,10 @@ export async function initDb() {
     fs.mkdirSync(dir, { recursive: true });
     const db = new PGlite(dir);
     await db.waitReady;
+    // Cerrar la base antes de salir (Ctrl+C): cortarla de golpe puede dejar ./data dañada.
+    const cerrar = () => db.close().catch(() => {}).finally(() => process.exit(0));
+    process.once('SIGINT', cerrar);
+    process.once('SIGTERM', cerrar);
     impl = {
       kind: `PGlite local (${dir})`,
       query: (sql, params) => db.query(sql, params),
@@ -225,6 +233,21 @@ export const tx = (fn) =>
 
 // Cambios de datos que se aplican una sola vez sobre bases ya existentes (por ejemplo, la de producción).
 const MIGRACIONES = {
+  // Las etiquetas que ya tenían los invitados pasan a la lista de su evento (en orden alfabético).
+  async etiquetas_v1() {
+    const PALETA = ['#2563eb', '#db2777', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#dc2626', '#65a30d', '#c026d3', '#0d9488'];
+    const filas = await query('SELECT evento_id, jsonb_array_elements_text(etiquetas) AS e FROM invitados');
+    const porEvento = new Map();
+    for (const f of filas) {
+      const m = porEvento.get(f.evento_id) || new Map();
+      if (!m.has(f.e.toLowerCase())) m.set(f.e.toLowerCase(), f.e);
+      porEvento.set(f.evento_id, m);
+    }
+    for (const [id, m] of porEvento) {
+      const lista = [...m.values()].sort((a, b) => a.localeCompare(b, 'es')).map((nombre, i) => ({ nombre, color: PALETA[i % PALETA.length] }));
+      await query("UPDATE eventos SET etiquetas = $2::jsonb WHERE id = $1 AND etiquetas = '[]'::jsonb", [id, JSON.stringify(lista)]);
+    }
+  },
   async qr_v1() {
     const op = await one(
       `INSERT INTO roles (nombre, descripcion) VALUES ('Operador de puerta', 'Escanea los QR de los invitados en la puerta')

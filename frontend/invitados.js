@@ -91,6 +91,148 @@ const etiquetaTipo = (nombre, color = colorTipo(nombre), solida = false) =>
     ? `<span class="tipo-solido" style="background:${esc(color)};color:${textoSobre(color)}">${esc(nombre)}</span>`
     : `<span class="tag" style="--c:${esc(color)}">${esc(nombre)}</span>`;
 
+// Etiquetas: la lista del evento define el orden y el color. Si alguna no está en la lista, color fijo según el texto.
+const PALETA_ETQ = ['#2563eb', '#db2777', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#dc2626', '#65a30d', '#c026d3', '#0d9488'];
+let ETQ_CAT = new Map(); // nombre en minúsculas → { nombre, color, orden }
+function usarCatalogo(ev) {
+  ETQ_CAT = new Map((ev?.etiquetas || []).map((x, orden) => [x.nombre.toLowerCase(), { ...x, orden }]));
+}
+const catalogo = () => [...ETQ_CAT.values()].map((x) => x.nombre);
+function colorEtiqueta(t) {
+  const enLista = ETQ_CAT.get(String(t).toLowerCase());
+  if (enLista) return enLista.color;
+  let h = 0;
+  for (const ch of norm(t)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return PALETA_ETQ[h % PALETA_ETQ.length];
+}
+const posEtq = (t) => ETQ_CAT.get(String(t).toLowerCase())?.orden ?? 999;
+const ordenEtq = (a, b) => posEtq(a) - posEtq(b) || a.localeCompare(b, 'es');
+const chipsEtiquetas = (lista = [], grande = false) =>
+  [...(lista || [])]
+    .sort(ordenEtq)
+    .map((t) =>
+      grande
+        ? `<span class="etq-solida" style="background:${colorEtiqueta(t)}">${esc(t)}</span>`
+        : `<span class="etq" style="--c:${colorEtiqueta(t)}">${esc(t)}</span>`,
+    )
+    .join(' ');
+const etiquetasDeLista = (lista) => [...new Set(lista.flatMap((i) => i.etiquetas || []))].sort(ordenEtq);
+const botonEtq = (t) => `<button type="button" class="etq-btn" data-etq="${esc(t)}" style="--c:${colorEtiqueta(t)}">${esc(t)}</button>`;
+const limpiarEtq = (t) => t.replace(/^\s*#/, '').replace(/\s+/g, ' ').trim().slice(0, 30);
+
+// Campo de etiquetas: se eligen tocando las de la lista del evento; "+ Nueva" suma otra (y queda en la lista del evento).
+function campoEtiquetas(valor, opciones, { hint = '', titulo = 'Etiquetas (opcional)', nueva = true } = {}) {
+  const elegidas = valor || [];
+  const todas = [...new Set([...opciones, ...elegidas])].sort(ordenEtq);
+  return `<div class="field etq-campo"><span>${titulo}</span>
+    <input type="hidden" id="fEtq" value="${esc(elegidas.join(', '))}">
+    <div class="etq-sug" id="fEtqSug">${todas.map(botonEtq).join('')}${todas.length ? '' : '<small class="etq-vacia">Este evento todavía no tiene etiquetas.</small>'}${nueva ? '<button type="button" class="etq-btn etq-mas" id="fEtqMas">+ Nueva</button>' : ''}</div>
+    ${nueva ? '<div class="etq-nueva" id="fEtqNueva" hidden><input id="fEtqTxt" maxlength="30" placeholder="Ej: Cena, Prensa, Intendente" autocomplete="off"><button type="button" class="btn sm" id="fEtqOk">Agregar</button></div>' : ''}
+    <small>${hint || 'Tocá para marcar o desmarcar. El orden y los colores se definen en Eventos → Editar.'}</small></div>`;
+}
+function activarCampoEtiquetas(form) {
+  const inp = $('#fEtq', form);
+  const sug = $('#fEtqSug', form);
+  if (!inp || !sug) return;
+  const actuales = () => inp.value.split(',').map((x) => x.trim()).filter(Boolean);
+  const tiene = (t) => actuales().some((x) => x.toLowerCase() === t.toLowerCase());
+  const marcar = () => $$('[data-etq]', sug).forEach((b) => b.classList.toggle('on', tiene(b.dataset.etq)));
+  const agregarNueva = () => {
+    const caja = $('#fEtqTxt', form);
+    for (const t of caja.value.split(',').map(limpiarEtq).filter(Boolean)) {
+      const existente = $$('[data-etq]', sug).find((b) => b.dataset.etq.toLowerCase() === t.toLowerCase());
+      if (!existente) {
+        $('#fEtqMas', form).insertAdjacentHTML('beforebegin', botonEtq(t));
+        $('.etq-vacia', sug)?.remove();
+      }
+      const nombre = existente ? existente.dataset.etq : t;
+      if (!tiene(nombre)) inp.value = [...actuales(), nombre].join(', ');
+    }
+    caja.value = '';
+    marcar();
+    caja.focus();
+  };
+  sug.onclick = (e) => {
+    if (e.target.closest('#fEtqMas')) {
+      $('#fEtqNueva', form).hidden = false;
+      $('#fEtqTxt', form).focus();
+      return;
+    }
+    const b = e.target.closest('[data-etq]');
+    if (!b) return;
+    const t = b.dataset.etq;
+    inp.value = (tiene(t) ? actuales().filter((x) => x.toLowerCase() !== t.toLowerCase()) : [...actuales(), t]).join(', ');
+    marcar();
+  };
+  if ($('#fEtqOk', form)) {
+    $('#fEtqOk', form).onclick = agregarNueva;
+    $('#fEtqTxt', form).onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        agregarNueva();
+      }
+    };
+  }
+  marcar();
+}
+// Lo elegido más lo que haya quedado escrito en "+ Nueva" sin tocar "Agregar".
+const valorEtiquetas = (form) => [$('#fEtq', form).value, $('#fEtqTxt', form)?.value.trim()].filter(Boolean).join(', ');
+
+// Tras guardar invitados, la lista del evento puede tener etiquetas nuevas.
+async function refrescarCatalogo() {
+  try {
+    S.inv.eventos = await api('/eventos');
+    usarCatalogo(eventoActual());
+  } catch { /* se actualiza en la próxima carga */ }
+}
+
+// Editor de la lista de etiquetas del evento: nombre, color y orden. Renombrar o quitar se aplica a los invitados.
+const filaEtq = (x, k) => `<div class="etq-fila" data-antes="${esc(x?.nombre || '')}">
+    <input type="color" value="${esc(x?.color || PALETA_ETQ[k % PALETA_ETQ.length])}" aria-label="Color">
+    <input type="text" value="${esc(x?.nombre || '')}" maxlength="30" placeholder="Nombre de la etiqueta" aria-label="Nombre de la etiqueta">
+    <button type="button" class="btn sm ghost" data-mov="arriba" title="Subir" aria-label="Subir">↑</button>
+    <button type="button" class="btn sm ghost" data-mov="abajo" title="Bajar" aria-label="Bajar">↓</button>
+    <button type="button" class="btn sm ghost" data-quitar title="Quitar" aria-label="Quitar">✕</button>
+  </div>`;
+const editorEtiquetas = (lista = []) => `<div class="field"><span>Etiquetas de los invitados (opcional)</span>
+    <div class="etq-editor" id="evEtq">${lista.map(filaEtq).join('')}</div>
+    <div><button type="button" class="btn sm" id="evEtqMas">+ Agregar etiqueta</button></div>
+    <small>Para agrupar y reconocer rápido a los invitados: por ejemplo <b>Cena</b> y <b>Baile</b> en un cumpleaños, o <b>Intendente</b>, <b>Prensa</b> y <b>CEO</b> en un evento privado. En la ficha del invitado se eligen tocando, y este orden es el que se ve en las listas y en la puerta. Si renombrás o quitás una, se actualiza en los invitados que la tengan.</small></div>`;
+function activarEditorEtiquetas(form) {
+  const caja = $('#evEtq', form);
+  const nueva = () => {
+    caja.insertAdjacentHTML('beforeend', filaEtq(null, caja.children.length));
+    $('input[type=text]', caja.lastElementChild).focus();
+  };
+  $('#evEtqMas', form).onclick = nueva;
+  caja.onclick = (e) => {
+    const fila = e.target.closest('.etq-fila');
+    if (!fila) return;
+    if (e.target.closest('[data-quitar]')) return fila.remove();
+    const mov = e.target.closest('[data-mov]')?.dataset.mov;
+    if (mov === 'arriba') fila.previousElementSibling?.before(fila);
+    if (mov === 'abajo') fila.nextElementSibling?.after(fila);
+  };
+  // Enter en un nombre agrega otra fila en lugar de guardar el formulario.
+  caja.onkeydown = (e) => {
+    if (e.key === 'Enter' && e.target.matches('input[type=text]')) {
+      e.preventDefault();
+      nueva();
+    }
+  };
+}
+function leerEditorEtiquetas(form) {
+  const lista = $$('.etq-fila', form)
+    .map((fila) => ({ nombre: limpiarEtq($('input[type=text]', fila).value), color: $('input[type=color]', fila).value, antes: fila.dataset.antes }))
+    .filter((x) => x.nombre);
+  const vistos = new Set();
+  for (const x of lista) {
+    if (vistos.has(x.nombre.toLowerCase())) throw new Error(`La etiqueta “${x.nombre}” está repetida`);
+    vistos.add(x.nombre.toLowerCase());
+  }
+  return lista;
+}
+
 const txtPdf = (s) => String(s ?? '').replace(/[–—]/g, '-').replace(/[^\u0000-ÿ]/g, '');
 
 // PDF con una entrada por página (A6), listo para imprimir o mandar.
@@ -233,12 +375,15 @@ const nombreVisible = (i, simple = esSimple()) => (simple ? [i.nombre, i.apellid
 
 async function vistaInvitados() {
   const v = $('#view');
-  S.inv ??= { tab: 'lista', estado: 'todos', tipo: '', mesa: '', puerta: '', q: '', lista: [], firma: '', resumen: null, eventoId: Number(store.get('inv_evento')) || null };
+  S.inv ??= { tab: 'lista', estado: 'todos', tipo: '', mesa: '', puerta: '', etiqueta: '', q: '', lista: [], sel: new Set(), firma: '', resumen: null, eventoId: Number(store.get('inv_evento')) || null };
   const I = S.inv;
+  I.sel ??= new Set();
+  I.etiqueta ??= '';
   const gestionar = can('invitados.gestionar');
   [I.eventos, I.ajustes] = await Promise.all([api('/eventos'), api('/ajustes')]);
   if (!I.eventos.some((e) => e.id === I.eventoId)) I.eventoId = eventoPorDefecto(I.eventos)?.id ?? null;
   const ev = eventoActual();
+  usarCatalogo(ev);
   if (!ev && I.tab !== 'tipos') I.tab = 'eventos';
   const TABS = [['lista', 'Invitados'], ['eventos', 'Eventos'], ['tipos', 'Tipos de entrada'], ['escaneos', 'Historial de escaneos']];
   v.innerHTML = `<div class="page">
@@ -266,7 +411,7 @@ function cambiarEvento(id, tab) {
   const I = S.inv;
   I.eventoId = id;
   store.set('inv_evento', String(id));
-  Object.assign(I, { firma: '', lista: [], tipo: '', mesa: '', puerta: '' });
+  Object.assign(I, { firma: '', lista: [], tipo: '', mesa: '', puerta: '', etiqueta: '', sel: new Set() });
   if (S.esc) Object.assign(S.esc, { filas: [], puerta: '' });
   if (tab) I.tab = tab;
   vistaInvitados();
@@ -292,7 +437,8 @@ function invitadosFiltrados() {
       (!I.tipo || i.tipo === I.tipo) &&
       (!I.mesa || i.mesa === I.mesa) &&
       (!I.puerta || i.ingreso_puerta === I.puerta) &&
-      (!q || norm(`${i.apellido} ${i.nombre} ${i.nombre} ${i.apellido} ${i.email}`).includes(q) || (dni.length >= 3 && i.dni.includes(dni))),
+      (!I.etiqueta || (I.etiqueta === '__sin' ? !(i.etiquetas || []).length : (i.etiquetas || []).includes(I.etiqueta))) &&
+      (!q || norm(`${i.apellido} ${i.nombre} ${i.nombre} ${i.apellido} ${i.email} ${(i.etiquetas || []).join(' ')}`).includes(q) || (dni.length >= 3 && i.dni.includes(dni))),
   );
 }
 
@@ -302,6 +448,7 @@ function descripcionFiltroInv() {
   if (I.tipo) p.push(`Tipo ${I.tipo}`);
   if (I.mesa) p.push(`Mesa ${I.mesa}`);
   if (I.puerta) p.push(I.puerta);
+  if (I.etiqueta) p.push(I.etiqueta === '__sin' ? 'Sin etiqueta' : `Etiqueta ${I.etiqueta}`);
   if (I.q.trim()) p.push(`Búsqueda “${I.q.trim()}”`);
   return p.join(' · ');
 }
@@ -314,15 +461,18 @@ async function tabListaInvitados() {
   cont.innerHTML = `
     <div class="kpis" id="iKpis"></div>
     <div class="pills small inv-estados" id="iEstados"></div>
+    <div class="etq-filtros" id="iEtiquetas" hidden></div>
     <div class="toolbar">
       <input class="search" type="search" id="iQ" placeholder="${simple ? 'Buscar por nombre…' : 'Buscar por nombre, DNI o email…'}" value="${esc(I.q)}">
       <select class="filtro" id="iTipo" ${simple ? 'hidden' : ''}></select><select class="filtro" id="iMesa"></select><select class="filtro" id="iPuerta"></select>
     </div>
     <div class="toolbar barra-acciones">
       <span class="contador" id="iCuenta"></span>
+      ${gestionar ? '<button class="btn sm" id="iSelTodos" type="button">Seleccionar visibles</button>' : ''}
       ${gestionar && !simple ? '<button class="btn sm" id="iPdf">📄 Entradas PDF</button>' : ''}
       <button class="btn sm" id="iExcel">📊 Excel</button>
     </div>
+    <div class="sel-barra" id="iSel" hidden></div>
     <div class="cards" id="iLista"></div>`;
   await recargarInvitados(true);
   pintarInvitados();
@@ -335,6 +485,26 @@ async function tabListaInvitados() {
     if (b) { I.estado = b.dataset.estado; pintarInvitados(); }
   };
   $('#iLista').onclick = onClickInvitado;
+  // Selección para etiquetar a varios a la vez.
+  $('#iLista').onchange = (e) => {
+    if (!e.target.matches('.inv-sel')) return;
+    const id = Number(e.target.dataset.sel);
+    e.target.checked ? I.sel.add(id) : I.sel.delete(id);
+    pintarSeleccion();
+  };
+  $('#iEtiquetas').onclick = (e) => {
+    const b = e.target.closest('[data-etq]');
+    if (b) { I.etiqueta = I.etiqueta === b.dataset.etq ? '' : b.dataset.etq; pintarInvitados(); }
+  };
+  if (gestionar) {
+    $('#iSelTodos').onclick = () => { invitadosFiltrados().forEach((i) => I.sel.add(i.id)); pintarInvitados(); };
+    $('#iSel').onclick = (e) => {
+      const b = e.target.closest('[data-sel-act]');
+      if (!b) return;
+      if (b.dataset.selAct === 'limpiar') { I.sel.clear(); return pintarInvitados(); }
+      modalEtiquetar(b.dataset.selAct === 'quitar');
+    };
+  }
   $('#iExcel').onclick = () => exportarInvitadosExcel().catch(toastError);
   if (gestionar && !simple) $('#iPdf').onclick = () => exportarEntradasPdf().catch(toastError);
   S.timer = setInterval(async () => {
@@ -380,6 +550,21 @@ function pintarInvitados() {
   $('#iCuenta').textContent = `${vis.length} de ${I.lista.length} invitados`;
   const gestionar = can('invitados.gestionar');
   const marcar = simple && can('puerta.escanear');
+  // Grupos por etiqueta: cuántos llegaron de cuántos (sin contar anulados). Tocar uno filtra la lista.
+  const activos = I.lista.filter((i) => !i.anulado);
+  const etqs = etiquetasDeLista(I.lista);
+  const sinEtq = activos.filter((i) => !(i.etiquetas || []).length).length;
+  const conteo = (t) => {
+    const g = activos.filter((i) => (i.etiquetas || []).includes(t));
+    return `${g.filter((i) => i.ingreso).length}/${g.length}`;
+  };
+  $('#iEtiquetas').hidden = !etqs.length;
+  $('#iEtiquetas').innerHTML = etqs.length
+    ? `<span class="contador">Etiquetas:</span>${etqs
+        .map((t) => `<button type="button" class="etq-btn ${I.etiqueta === t ? 'on' : ''}" data-etq="${esc(t)}" style="--c:${colorEtiqueta(t)}">${esc(t)} <small>${conteo(t)}</small></button>`)
+        .join('')}${sinEtq ? `<button type="button" class="etq-btn ${I.etiqueta === '__sin' ? 'on' : ''}" data-etq="__sin" style="--c:#64748b">Sin etiqueta <small>${sinEtq}</small></button>` : ''}`
+    : '';
+  pintarSeleccion();
   $('#iLista').innerHTML =
     vis
       .map((i) => {
@@ -393,11 +578,12 @@ function pintarInvitados() {
         const extra = [i.dni && `DNI ${esc(i.dni)}`, i.telefono && esc(i.telefono), i.email && esc(i.email), i.ingreso_por && `Registró ${esc(i.ingreso_por)}`]
           .filter(Boolean)
           .join(' · ');
-        return `<div class="card inv-${est}" data-id="${i.id}">
+        return `<div class="card inv-${est} ${I.sel.has(i.id) ? 'sel' : ''}" data-id="${i.id}">
+          ${gestionar ? `<input type="checkbox" class="inv-sel" data-sel="${i.id}" ${I.sel.has(i.id) ? 'checked' : ''} aria-label="Seleccionar">` : ''}
           <div class="main">
             <div class="t">${esc(nombreVisible(i, simple))} ${simple ? '' : etiquetaTipo(i.tipo)}
               ${i.mesa ? `<span class="b gray">Mesa ${esc(i.mesa)}</span>` : ''}
-              ${i.acompanantes ? `<span class="b gray">+${i.acompanantes} acomp.</span>` : ''} ${badge}</div>
+              ${i.acompanantes ? `<span class="b gray">+${i.acompanantes} acomp.</span>` : ''} ${chipsEtiquetas(i.etiquetas)} ${badge}</div>
             <div class="d">${extra}</div>
             ${i.observaciones ? `<div class="obs">📝 ${esc(i.observaciones)}</div>` : ''}
           </div>
@@ -413,6 +599,49 @@ function pintarInvitados() {
       })
       .join('') ||
     `<div class="vacio">${I.lista.length ? 'No hay invitados con esos filtros.' : '<h3>Todavía no hay invitados</h3>Cargalos con “+ Nuevo invitado” o “Importar”.'}</div>`;
+}
+
+function pintarSeleccion() {
+  const I = S.inv;
+  const barra = $('#iSel');
+  if (!barra) return;
+  // Se descartan seleccionados que ya no están en la lista (por ejemplo, eliminados).
+  for (const id of [...I.sel]) if (!I.lista.some((i) => i.id === id)) I.sel.delete(id);
+  barra.hidden = !I.sel.size;
+  barra.innerHTML = I.sel.size
+    ? `<b>${I.sel.size} seleccionado(s)</b>
+       <button class="btn sm primary" type="button" data-sel-act="agregar">🏷 Agregar etiqueta</button>
+       <button class="btn sm" type="button" data-sel-act="quitar">Quitar etiqueta</button>
+       <button class="btn sm ghost" type="button" data-sel-act="limpiar">Deseleccionar</button>`
+    : '';
+}
+
+function modalEtiquetar(quitar) {
+  const I = S.inv;
+  const elegidos = I.lista.filter((i) => I.sel.has(i.id));
+  const opciones = quitar ? etiquetasDeLista(elegidos) : catalogo();
+  if (quitar && !opciones.length) return toast('Los seleccionados no tienen etiquetas');
+  formModal({
+    title: `${quitar ? 'Quitar etiqueta a' : 'Etiquetar a'} ${elegidos.length} invitado(s)`,
+    submit: quitar ? 'Quitar' : 'Agregar',
+    fields: [],
+    extra: campoEtiquetas([], opciones, { titulo: 'Etiquetas', nueva: !quitar, hint: quitar ? 'Tocá las etiquetas que querés quitar.' : 'Tocá las que querés agregar, o creá una nueva.' }),
+    onMount: (form) => activarCampoEtiquetas(form),
+    onSubmit: async (v, close, form) => {
+      const lista = valorEtiquetas(form);
+      if (!lista.trim()) throw new Error('Elegí al menos una etiqueta');
+      const r = await api('/invitados/etiquetar', {
+        method: 'POST',
+        body: { evento_id: I.eventoId, ids: [...I.sel], [quitar ? 'quitar' : 'agregar']: lista },
+      });
+      close();
+      toast(`Listo: ${r.cambiados} invitado(s) actualizados`, { tipo: 'ok' });
+      I.sel.clear();
+      await refrescarCatalogo();
+      await recargarInvitados(true);
+      pintarInvitados();
+    },
+  });
 }
 
 async function onClickInvitado(e) {
@@ -495,11 +724,14 @@ function modalInvitado(inv) {
         ? [{ name: 'evento_id', label: 'Evento', type: 'select', value: inv.evento_id, options: S.inv.eventos.filter((e) => !e.archivado || e.id === inv.evento_id).map((e) => ({ value: e.id, label: etiquetaEvento(e) })), hint: 'Cambialo para mover al invitado a otro evento. Su QR no cambia.' }]
         : []),
     ],
-    onSubmit: async (v, close) => {
-      const body = { ...v, evento_id: inv ? Number(v.evento_id || inv.evento_id) : S.inv.eventoId };
+    extra: campoEtiquetas(inv?.etiquetas, catalogo()),
+    onMount: (form) => activarCampoEtiquetas(form),
+    onSubmit: async (v, close, form) => {
+      const body = { ...v, etiquetas: valorEtiquetas(form), evento_id: inv ? Number(v.evento_id || inv.evento_id) : S.inv.eventoId };
       const r = await api(inv ? `/invitados/${inv.id}` : '/invitados', { method: inv ? 'PUT' : 'POST', body });
       close();
       toast(r.movido ? 'Invitado movido de evento' : inv ? 'Invitado guardado' : simple ? 'Invitado agregado' : 'Invitado creado con su QR', { tipo: 'ok' });
+      await refrescarCatalogo();
       await recargarInvitados(true);
       pintarInvitados();
       if (!inv && !simple) modalQR(r.id);
@@ -520,7 +752,7 @@ async function modalQR(id) {
     body: `
       ${inv.anulado ? '<p class="err">Esta entrada está anulada: el QR no sirve en la puerta.</p>' : ''}
       <div class="qr-box">${await qrSvg(inv.token)}</div>
-      <p class="qr-datos"><b>${esc(inv.evento.nombre)}</b><br>${etiquetaTipo(inv.tipo, inv.tipo_color)}${inv.mesa ? ` · Mesa ${esc(inv.mesa)}` : ''} · ${1 + inv.acompanantes} persona(s) · DNI ${esc(inv.dni)}</p>
+      <p class="qr-datos"><b>${esc(inv.evento.nombre)}</b><br>${etiquetaTipo(inv.tipo, inv.tipo_color)}${inv.mesa ? ` · Mesa ${esc(inv.mesa)}` : ''} · ${1 + inv.acompanantes} persona(s) · DNI ${esc(inv.dni)}${inv.etiquetas?.length ? `<br>${chipsEtiquetas(inv.etiquetas)}` : ''}</p>
       <label class="field"><span>Enlace personal</span>
         <div class="enlace-fila"><input readonly value="${esc(enlace)}" id="qrEnlace"><button class="btn sm" type="button" id="qrCopiar">Copiar</button></div>
         <small>Quien tenga el enlace puede mostrar el QR. Mandalo sólo al invitado.</small></label>
@@ -577,12 +809,12 @@ async function exportarInvitadosExcel() {
     columnas: [
       ['Apellido', 18], ['Nombre', 18], ['DNI', 12], ['Tipo', 11], ['Mesa / sector', 13], ['Acompañantes', 13], ['Personas', 10],
       ['Estado', 11], ['Ingreso', 17, 'dd/mm/yyyy hh:mm'], ['Puerta', 16], ['Registró', 18], ['Sin conexión', 12],
-      ['Teléfono', 15], ['Email', 24], ['Observaciones', 30],
+      ['Etiquetas', 22], ['Teléfono', 15], ['Email', 24], ['Observaciones', 30],
     ],
     filas: vis.map((i) => [
       i.apellido, i.nombre, i.dni, i.tipo, i.mesa, i.acompanantes, 1 + i.acompanantes,
       { ingreso: 'Ingresó', anulado: 'Anulado', pend: 'Pendiente' }[estadoInv(i)], fechaExcelLocal(i.ingreso), i.ingreso_puerta,
-      i.ingreso_por || '', i.ingreso_offline ? 'Sí' : '', i.telefono, i.email, i.observaciones,
+      i.ingreso_por || '', i.ingreso_offline ? 'Sí' : '', (i.etiquetas || []).join(', '), i.telefono, i.email, i.observaciones,
     ]),
     colorFila: (n) => COLOR[estadoInv(vis[n])],
   });
@@ -600,6 +832,7 @@ const COLUMNAS_INV = {
   email: ['email', 'e-mail', 'mail', 'correo', 'correo electronico'],
   telefono: ['telefono', 'tel', 'celular', 'whatsapp', 'movil'],
   observaciones: ['observaciones', 'obs', 'notas', 'comentarios'],
+  etiquetas: ['etiquetas', 'etiqueta', 'grupo', 'grupos', 'invitado a', 'invitada a'],
 };
 
 function parsearCSV(texto) {
@@ -693,17 +926,26 @@ async function descargarPlantillaInvitados() {
   descargarBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'plantilla-invitados.xlsx');
 }
 
-// Lista pegada: un invitado por línea. Se ignoran viñetas y numeración; "+N" al final son acompañantes.
+// Lista pegada: un invitado por línea. Se ignoran viñetas y numeración; "+N" son acompañantes y "#Algo" etiquetas
+// (por ejemplo "Pochi +2 #Cena #Baile").
 function filasDesdeTexto(texto) {
   return String(texto || '')
     .split(/\r?\n/)
     .map((l, n) => ({ l: l.replace(/^\s*(?:[-*•·]|\d+\s*[.)-])\s*/, '').trim(), linea: n + 1 }))
     .filter(({ l }) => l)
     .map(({ l, linea }) => {
-      const acomp = l.match(/\s*\+\s*(\d{1,2})\s*$/);
-      const nombre = (acomp ? l.slice(0, acomp.index) : l).trim().replace(/\s+/g, ' ');
+      const acomp = l.match(/\+\s*(\d{1,2})(?=\s|#|$)/);
+      const sinAcomp = acomp ? l.slice(0, acomp.index) + ' ' + l.slice(acomp.index + acomp[0].length) : l;
+      const [antes, ...etiquetas] = sinAcomp.split('#');
+      const nombre = antes.trim().replace(/\s+/g, ' ');
       const [primero, ...resto] = nombre.split(' ');
-      return { _linea: linea, nombre: primero, apellido: resto.join(' '), acompanantes: acomp ? Number(acomp[1]) : 0 };
+      return {
+        _linea: linea,
+        nombre: primero,
+        apellido: resto.join(' '),
+        acompanantes: acomp ? Number(acomp[1]) : 0,
+        etiquetas: etiquetas.map((t) => t.trim()).filter(Boolean),
+      };
     });
 }
 
@@ -717,13 +959,13 @@ function modalImportarInvitados() {
       ? `
       <label class="field"><span>Pegá la lista: un invitado por línea</span>
         <textarea id="impTexto" rows="10" placeholder="Juan&#10;Pochi +2&#10;Héctor Pizarro"></textarea>
-        <small>Alcanza con el nombre o apodo. Para sumar acompañantes, agregá “+N” al final (por ejemplo “Pochi +2”). Se ignoran las líneas vacías y las viñetas o números del principio.</small></label>
-      <p class="hint" style="margin-top:12px">O subí un Excel/CSV con al menos la columna <b>Nombre</b> (Apellido, DNI, Mesa, Acompañantes, Teléfono y Observaciones son opcionales).</p>
+        <small>Alcanza con el nombre o apodo. Para sumar acompañantes, agregá “+N” (por ejemplo “Pochi +2”) y para etiquetas, “#” (por ejemplo “Pochi +2 #Cena #Baile”). Se ignoran las líneas vacías y las viñetas o números del principio.</small></label>
+      <p class="hint" style="margin-top:12px">O subí un Excel/CSV con al menos la columna <b>Nombre</b> (Apellido, DNI, Mesa, Acompañantes, Etiquetas, Teléfono y Observaciones son opcionales).</p>
       <div class="toolbar" style="margin-top:6px"><input type="file" id="impArchivo" accept=".xlsx,.csv,text/csv"></div>
       <div id="impRes"></div>`
       : `
       <p class="hint">Excel (.xlsx) o CSV con una fila por invitado. Columnas obligatorias: <b>Nombre, Apellido y DNI</b>.
-        Opcionales: Tipo, Mesa, Acompañantes, Email, Teléfono y Observaciones. Cada invitado nuevo recibe su QR automáticamente.</p>
+        Opcionales: Tipo, Mesa, Acompañantes, Etiquetas (separadas por coma), Email, Teléfono y Observaciones. Cada invitado nuevo recibe su QR automáticamente.</p>
       <div class="toolbar" style="margin-top:10px">
         <input type="file" id="impArchivo" accept=".xlsx,.csv,text/csv">
         <button class="btn sm" type="button" id="impPlantilla">Descargar plantilla</button>
@@ -742,6 +984,7 @@ function modalImportarInvitados() {
             close();
             const salteadas = r.duplicados.length + r.errores.length;
             toast(`${r.importados} invitados ${simple ? 'cargados' : 'importados con su QR'}${salteadas ? ` · ${salteadas} filas salteadas` : ''}`, { tipo: 'ok' });
+            await refrescarCatalogo();
             await recargarInvitados(true);
             pintarInvitados();
           } catch (e) {
@@ -772,6 +1015,7 @@ function modalImportarInvitados() {
     const personas = leidas.reduce((s, x) => s + 1 + (Number(x.acompanantes) || 0), 0);
     res.innerHTML = `
       <p class="imp-ok">${r.validos ? `✔ ${r.validos} invitados listos para cargar` : 'No hay filas válidas para cargar'} <small>(de ${leidas.length} ${origen}${simple ? ` · ${personas} personas con acompañantes` : ''})</small></p>
+      ${r.validos && r.etiquetas_nuevas?.length ? `<p class="hint">🏷 Etiquetas nuevas que se van a agregar a la lista del evento: ${chipsEtiquetas(r.etiquetas_nuevas)}</p>` : ''}
       ${lista('Duplicados que se van a saltear', r.duplicados, 'imp-warn')}
       ${lista('Filas con errores que se van a saltear', r.errores, 'imp-bad')}`;
     if (r.validos) {
@@ -986,6 +1230,7 @@ async function tabEventos() {
             <div class="t">${esc(e.nombre)} <span class="b ${est.cls}">${est.txt}</span>${e.modo === 'simple' ? ' <span class="b gray">Lista simple</span>' : ''}${e.id === I.eventoId ? ' <span class="b ok">Seleccionado</span>' : ''}</div>
             <div class="d">${esc(textoVentana(e).replace(/^Válida /, 'Válido ') || 'Sin fechas de validez')}${e.lugar ? ` · 📍 ${esc(e.lugar)}` : ''} · Puertas: ${esc(e.puertas.join(', '))}</div>
             <div class="d"><b>${e.activos}</b> invitado(s) · ${e.personas} personas · ${e.ingresaron} ingresaron</div>
+            ${e.etiquetas?.length ? `<div class="d">🏷 ${e.etiquetas.map((x) => `<span class="etq" style="--c:${esc(x.color)}">${esc(x.nombre)}</span>`).join(' ')}</div>` : ''}
           </div>
           <div class="acts">
             <button class="btn sm primary" data-act="ver">Ver invitados</button>
@@ -1063,8 +1308,15 @@ function modalEvento(e, listo) {
         hint: 'Podés usar {nombre}, {apellido}, {evento}, {enlace}, {tipo}, {mesa} y {acompanantes}.',
       },
     ],
-    onSubmit: async (v, close) => {
-      const body = { ...v, desde: desdeInputLocal(v.desde), hasta: desdeInputLocal(v.hasta) };
+    extra: editorEtiquetas(e?.etiquetas),
+    onMount: (form) => activarEditorEtiquetas(form),
+    onSubmit: async (v, close, form) => {
+      const etiquetas = leerEditorEtiquetas(form);
+      // Quitar una etiqueta la borra de los invitados que la tengan: se confirma.
+      const quedan = new Set(etiquetas.flatMap((x) => [x.antes, x.nombre].filter(Boolean).map((n) => n.toLowerCase())));
+      const quitadas = (e?.etiquetas || []).map((x) => x.nombre).filter((n) => !quedan.has(n.toLowerCase()));
+      if (quitadas.length && !(await confirmar(`Vas a quitar ${quitadas.map((n) => `“${n}”`).join(', ')}: se borra${quitadas.length > 1 ? 'n' : ''} de los invitados que la tengan. ¿Seguir?`, { ok: 'Quitar y guardar', peligro: true }))) return;
+      const body = { ...v, etiquetas, desde: desdeInputLocal(v.desde), hasta: desdeInputLocal(v.hasta) };
       const r = await api(e ? `/eventos/${e.id}` : '/eventos', { method: e ? 'PUT' : 'POST', body });
       close();
       toast(e ? 'Evento guardado' : 'Evento creado: ya podés cargar sus invitados', { tipo: 'ok' });
@@ -1189,6 +1441,7 @@ async function vistaPuerta() {
   P.eventoId = Number(store.get('puerta_evento'));
   if (!eventos.some((e) => e.id === P.eventoId)) P.eventoId = eventoPorDefecto(eventos).id;
   const evento = eventos.find((e) => e.id === P.eventoId);
+  usarCatalogo(evento);
   const puertas = evento.puertas.length ? evento.puertas : ['Puerta principal'];
   P.puerta = puertas.includes(store.get('puerta_sel')) ? store.get('puerta_sel') : puertas[0];
   if (evento.modo === 'simple') return vistaPuertaSimple(v, eventos, puertas);
@@ -1286,6 +1539,7 @@ async function vistaPuertaSimple(v, eventos, puertas) {
   P.modoSimple = true;
   P.filtro = 'pend';
   P.q = '';
+  P.etq = '';
   v.innerHTML = `
     <div class="pt">
       <select id="ptEvento" class="pt-evento" aria-label="Evento">${eventos.map((e) => `<option value="${e.id}" ${e.id === P.eventoId ? 'selected' : ''}>${esc(etiquetaEvento(e))}</option>`).join('')}</select>
@@ -1297,6 +1551,7 @@ async function vistaPuertaSimple(v, eventos, puertas) {
       <div id="ptRes" class="pt-res espera pt-res-chica" aria-live="assertive"></div>
       <input id="psBuscar" class="search pt-buscar" type="search" placeholder="Buscar invitado…" autocomplete="off">
       <div class="pills small ps-filtros" id="psFiltros"></div>
+      <div class="etq-filtros pt-etqs" id="psEtq" hidden></div>
       <div id="psLista" class="ps-lista"></div>
       <div class="pt-sync" id="ptSync"></div>
     </div>`;
@@ -1308,6 +1563,10 @@ async function vistaPuertaSimple(v, eventos, puertas) {
     // Al buscar se muestran todos (también los que ya llegaron), para encontrar a cualquiera.
     if (P.q.trim() && P.filtro !== 'todos') P.filtro = 'todos';
     pintarListaSimple();
+  };
+  $('#psEtq').onclick = (e) => {
+    const b = e.target.closest('[data-etq]');
+    if (b) { P.etq = P.etq === b.dataset.etq ? '' : b.dataset.etq; pintarListaSimple(); }
   };
   $('#psFiltros').onclick = (e) => {
     const b = e.target.closest('[data-f]');
@@ -1351,7 +1610,18 @@ function pintarListaSimple() {
   const caja = $('#psLista');
   if (!caja) return;
   const cache = leerJSON(claveCache(), null);
-  const todos = (cache?.invitados || []).filter((i) => !i.anulado).sort((a, b) => nombreVisible(a, true).localeCompare(nombreVisible(b, true), 'es'));
+  const activos = (cache?.invitados || []).filter((i) => !i.anulado).sort((a, b) => nombreVisible(a, true).localeCompare(nombreVisible(b, true), 'es'));
+  // Grupos por etiqueta con cuántos llegaron; elegir uno deja la lista (y los contadores) sólo con ese grupo.
+  const etqs = etiquetasDeLista(activos);
+  if (P.etq && !etqs.includes(P.etq)) P.etq = '';
+  $('#psEtq').hidden = !etqs.length;
+  $('#psEtq').innerHTML = etqs
+    .map((t) => {
+      const g = activos.filter((i) => (i.etiquetas || []).includes(t));
+      return `<button type="button" class="etq-btn ${P.etq === t ? 'on' : ''}" data-etq="${esc(t)}" style="--c:${colorEtiqueta(t)}">${esc(t)} <small>${g.filter((i) => i.ingreso).length}/${g.length}</small></button>`;
+    })
+    .join('');
+  const todos = P.etq ? activos.filter((i) => (i.etiquetas || []).includes(P.etq)) : activos;
   const llegaron = todos.filter((i) => i.ingreso);
   const FILTROS = [['pend', `Faltan (${todos.length - llegaron.length})`], ['ok', `Llegaron (${llegaron.length})`], ['todos', `Todos (${todos.length})`]];
   $('#psFiltros').innerHTML = FILTROS.map(([k, l]) => `<button class="pill ${P.filtro === k ? 'on' : ''}" data-f="${k}" type="button">${l}</button>`).join('');
@@ -1359,7 +1629,7 @@ function pintarListaSimple() {
   const vis = todos.filter(
     (i) =>
       (P.filtro === 'todos' || (P.filtro === 'ok' ? i.ingreso : !i.ingreso)) &&
-      (!q || norm(`${i.nombre} ${i.apellido} ${i.apellido} ${i.nombre}`).includes(q) || (i.dni && i.dni.includes(q.replace(/\D/g, '') || '§'))),
+      (!q || norm(`${i.nombre} ${i.apellido} ${i.apellido} ${i.nombre} ${(i.etiquetas || []).join(' ')}`).includes(q) || (i.dni && i.dni.includes(q.replace(/\D/g, '') || '§'))),
   );
   caja.innerHTML = cache
     ? vis
@@ -1367,7 +1637,7 @@ function pintarListaSimple() {
           const detalle = i.ingreso ? `Llegó ${fmtHora(i.ingreso)}` : [i.mesa && `Mesa ${esc(i.mesa)}`, i.observaciones && `📝 ${esc(i.observaciones)}`].filter(Boolean).join(' · ');
           return `<button class="ps-fila ${i.ingreso ? 'ok' : ''}" type="button" data-id="${i.id}" ${i.ingreso ? 'disabled' : ''}>
             <span class="ps-check" aria-hidden="true">${i.ingreso ? '✓' : ''}</span>
-            <span class="ps-nom">${esc(nombreVisible(i, true))}${i.acompanantes ? ` <b class="ps-acomp">+${i.acompanantes}</b>` : ''}${detalle ? `<small>${detalle}</small>` : ''}</span>
+            <span class="ps-nom"><span>${esc(nombreVisible(i, true))}${i.acompanantes ? ` <b class="ps-acomp">+${i.acompanantes}</b>` : ''} ${chipsEtiquetas(i.etiquetas)}</span>${detalle ? `<small>${detalle}</small>` : ''}</span>
           </button>`;
         })
         .join('') ||
@@ -1550,7 +1820,7 @@ async function buscarManual(q) {
     const n = norm(q);
     const dni = q.replace(/\D/g, '');
     filas = (cache?.invitados || [])
-      .filter((i) => norm(`${i.apellido} ${i.nombre} ${i.nombre} ${i.apellido}`).includes(n) || (dni.length >= 3 && i.dni.includes(dni)))
+      .filter((i) => norm(`${i.apellido} ${i.nombre} ${i.nombre} ${i.apellido} ${(i.etiquetas || []).join(' ')}`).includes(n) || (dni.length >= 3 && i.dni.includes(dni)))
       .slice(0, 20);
   }
   caja.innerHTML =
@@ -1558,7 +1828,7 @@ async function buscarManual(q) {
       .map((i) => {
         const est = i.anulado ? '<span class="b bad">Anulado</span>' : i.ingreso ? `<span class="b ok">Ingresó ${fmtHora(i.ingreso)}</span>` : '';
         return `<div class="pt-fila"><div><b>${esc(i.apellido)}, ${esc(i.nombre)}</b> ${est}
-          <small>DNI ${esc(i.dni)} · ${etiquetaTipo(i.tipo, i.tipo_color)}${i.mesa ? ` · Mesa ${esc(i.mesa)}` : ''}${i.acompanantes ? ` · +${i.acompanantes}` : ''}</small></div>
+          <small>DNI ${esc(i.dni)} · ${etiquetaTipo(i.tipo, i.tipo_color)}${i.mesa ? ` · Mesa ${esc(i.mesa)}` : ''}${i.acompanantes ? ` · +${i.acompanantes}` : ''} ${chipsEtiquetas(i.etiquetas)}</small></div>
           <button class="btn green" type="button" data-id="${i.id}" ${i.anulado || i.ingreso ? 'disabled' : ''}>Registrar ingreso</button></div>`;
       })
       .join('') || '<p class="hint">Sin coincidencias.</p>';
@@ -1608,6 +1878,7 @@ function mostrarResultado(r) {
     <div class="pt-tit">${TITULOS[r.resultado] || r.resultado}</div>
     ${i ? `<div class="pt-nombre">${esc(nombreVisible(i, simple))}</div>
       ${simple ? (i.mesa ? `<div class="pt-datos">Mesa ${esc(i.mesa)}</div>` : '') : `<div class="pt-datos">DNI ${esc(i.dni)} · ${etiquetaTipo(i.tipo, i.tipo_color, true)}${i.mesa ? ` · Mesa ${esc(i.mesa)}` : ''}</div>`}
+      ${i.etiquetas?.length ? `<div class="pt-etq">${chipsEtiquetas(i.etiquetas, true)}</div>` : ''}
       ${ok ? grupo : ''}
       ${i.observaciones ? `<div class="pt-obs">📝 ${esc(i.observaciones)}</div>` : ''}` : ''}
     ${detalle ? `<div class="pt-det">${detalle}</div>` : ''}

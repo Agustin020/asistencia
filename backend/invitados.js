@@ -37,6 +37,7 @@ const eventoPublico = (e) =>
     mensaje: e.mensaje || MENSAJE_DEF,
     archivado: e.archivado,
     modo: e.modo === 'simple' ? 'simple' : 'qr',
+    etiquetas: catalogoDe(e.etiquetas).map(({ nombre, color }) => ({ nombre, color })),
   };
 
 const ventanaDe = (e) => ({ desde: e?.desde || null, hasta: e?.hasta || null });
@@ -83,6 +84,7 @@ const publico = (i, colores = {}) =>
     mesa: i.mesa,
     acompanantes: i.acompanantes,
     observaciones: i.observaciones,
+    etiquetas: i.etiquetas || [],
   };
 
 async function datosIngreso(inv) {
@@ -190,7 +192,7 @@ r.param('id', (req, res, next, v) => (/^\d{1,9}$/.test(v) ? next() : bad(res, 'I
 
 const SEL_INV = `
   SELECT i.id, i.evento_id, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones,
-         i.anulado, i.ingreso, i.ingreso_puerta, i.ingreso_offline, i.creado, u.nombre AS ingreso_por
+         i.anulado, i.ingreso, i.ingreso_puerta, i.ingreso_offline, i.creado, i.etiquetas, u.nombre AS ingreso_por
   FROM invitados i LEFT JOIN usuarios u ON u.id = i.ingreso_por`;
 
 r.get('/ajustes', can('invitados.ver', 'puerta.escanear'), async (req, res) => {
@@ -231,6 +233,7 @@ function datosEvento(b) {
     puertas: lista(b.puertas).map((p) => p.slice(0, 60)).join('\n') || 'Puerta principal',
     mensaje: txt(b.mensaje, 600),
     modo: b.modo === 'simple' ? 'simple' : 'qr',
+    etiquetas: catalogoDe(b.etiquetas),
   };
   if (!e.nombre) return { error: 'El nombre del evento es obligatorio' };
   if (e.desde === undefined || e.hasta === undefined) return { error: 'Fecha inválida' };
@@ -246,23 +249,45 @@ r.post('/eventos', can('invitados.gestionar'), async (req, res) => {
   const { e, error } = datosEvento(req.body);
   if (error) return bad(res, error);
   const row = await one(
-    'INSERT INTO eventos (cliente_id, nombre, desde, hasta, lugar, puertas, mensaje, modo) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *',
-    [c, e.nombre, e.desde, e.hasta, e.lugar, e.puertas, e.mensaje, e.modo],
+    'INSERT INTO eventos (cliente_id, nombre, desde, hasta, lugar, puertas, mensaje, modo, etiquetas) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb) RETURNING *',
+    [c, e.nombre, e.desde, e.hasta, e.lugar, e.puertas, e.mensaje, e.modo, JSON.stringify(e.etiquetas.map(({ nombre, color }) => ({ nombre, color })))],
   );
   await log(req, 'evento.crear', e.nombre);
   res.status(201).json(eventoPublico(row));
 });
 
 r.put('/eventos/:id', can('invitados.gestionar'), async (req, res) => {
-  if (!(await eventoAccesible(req, req.params.id))) return bad(res, 'Evento inexistente', 404);
+  const previo = await eventoAccesible(req, req.params.id);
+  if (!previo) return bad(res, 'Evento inexistente', 404);
   const { e, error } = datosEvento(req.body);
   if (error) return bad(res, error);
-  const row = await one(
-    'UPDATE eventos SET nombre = $1, desde = $2, hasta = $3, lugar = $4, puertas = $5, mensaje = $6, modo = $7 WHERE id = $8 RETURNING *',
-    [e.nombre, e.desde, e.hasta, e.lugar, e.puertas, e.mensaje, e.modo, req.params.id],
-  );
-  if (!row) return bad(res, 'Evento inexistente', 404);
-  await log(req, 'evento.editar', e.nombre);
+  // Sin `etiquetas` en el pedido (una versión vieja de la app) se conserva la lista.
+  const conEtiquetas = Array.isArray(req.body.etiquetas);
+  const lista = conEtiquetas ? e.etiquetas : catalogoDe(previo.etiquetas);
+  const { row, cambios } = await tx(async (t) => {
+    const [row] = await t.query(
+      'UPDATE eventos SET nombre = $1, desde = $2, hasta = $3, lugar = $4, puertas = $5, mensaje = $6, modo = $7, etiquetas = $8::jsonb WHERE id = $9 RETURNING *',
+      [e.nombre, e.desde, e.hasta, e.lugar, e.puertas, e.mensaje, e.modo, JSON.stringify(lista.map(({ nombre, color }) => ({ nombre, color }))), previo.id],
+    );
+    if (!conEtiquetas) return { row, cambios: 0 };
+    // Cada etiqueta anterior: renombrada (por `antes`), igual (por nombre) o borrada (se quita de los invitados).
+    const destino = new Map();
+    for (const v of catalogoDe(previo.etiquetas)) {
+      const lo = v.nombre.toLowerCase();
+      const item = lista.find((n) => n.antes && n.antes.toLowerCase() === lo) || lista.find((n) => n.nombre.toLowerCase() === lo);
+      destino.set(lo, item ? item.nombre : null);
+    }
+    let cambios = 0;
+    for (const i of await t.query("SELECT id, etiquetas FROM invitados WHERE evento_id = $1 AND etiquetas <> '[]'::jsonb", [previo.id])) {
+      const antes = i.etiquetas || [];
+      const despues = etiquetasDe(antes.map((x) => (destino.has(x.toLowerCase()) ? destino.get(x.toLowerCase()) : x)).filter(Boolean));
+      if (JSON.stringify(antes) === JSON.stringify(despues)) continue;
+      await t.query('UPDATE invitados SET etiquetas = $2::jsonb, actualizado = now() WHERE id = $1', [i.id, JSON.stringify(despues)]);
+      cambios++;
+    }
+    return { row, cambios };
+  });
+  await log(req, 'evento.editar', `${e.nombre}${cambios ? ` (etiquetas actualizadas en ${cambios} invitados)` : ''}`);
   res.json(eventoPublico(row));
 });
 
@@ -287,13 +312,17 @@ r.post('/eventos/:id/copiar', can('invitados.gestionar'), async (req, res) => {
     const clave = (i) => i.dni || `${i.nombre}|${i.apellido}`.toLowerCase();
     const yaEstan = new Set((await t.query('SELECT dni, nombre, apellido FROM invitados WHERE evento_id = $1', [destino.id])).map(clave));
     const fuente = await t.query('SELECT * FROM invitados WHERE evento_id = $1 AND NOT anulado ORDER BY apellido, nombre', [origen.id]);
+    const colores = Object.fromEntries(catalogoDe(origen.etiquetas).map((c) => [c.nombre, c.color]));
+    const usadas = etiquetasDe(fuente.filter((i) => !yaEstan.has(clave(i))).flatMap((i) => i.etiquetas || []));
+    const orden = catalogoDe(origen.etiquetas).map((c) => c.nombre).filter((n) => usadas.includes(n));
+    const cat = await asegurarCatalogo(destino.id, [...orden, ...usadas.filter((n) => !orden.includes(n))], { q: t.query, colores });
     let copiados = 0;
     for (const i of fuente) {
       if (yaEstan.has(clave(i))) continue;
       await t.query(
-        `INSERT INTO invitados (evento_id, nombre, apellido, dni, tipo, mesa, acompanantes, email, telefono, observaciones, token)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [destino.id, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones, nuevoToken()],
+        `INSERT INTO invitados (evento_id, nombre, apellido, dni, tipo, mesa, acompanantes, email, telefono, observaciones, token, etiquetas)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)`,
+        [destino.id, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones, nuevoToken(), JSON.stringify(cat.unificar(i.etiquetas || []))],
       );
       copiados++;
     }
@@ -348,9 +377,9 @@ r.get('/invitados/:id/qr', can('invitados.gestionar'), async (req, res) => {
   const inv = await invitadoAccesible(req, req.params.id);
   if (!inv) return bad(res, 'Invitado inexistente', 404);
   const ev = await leerEvento(inv.evento_id);
-  const { id, evento_id, token, nombre, apellido, telefono, email, tipo, mesa, acompanantes, dni, anulado } = inv;
+  const { id, evento_id, token, nombre, apellido, telefono, email, tipo, mesa, acompanantes, dni, anulado, etiquetas } = inv;
   res.json({
-    ...{ id, evento_id, token, nombre, apellido, telefono, email, tipo, mesa, acompanantes, dni, anulado },
+    ...{ id, evento_id, token, nombre, apellido, telefono, email, tipo, mesa, acompanantes, dni, anulado, etiquetas },
     tipo_color: (await coloresTipos(ev.cliente_id))[inv.tipo] || '#64748b',
     evento: eventoPublico(ev),
   });
@@ -370,6 +399,54 @@ r.post('/invitados/qr-lote', can('invitados.gestionar'), async (req, res) => {
   res.json(ids.size ? filas.filter((f) => ids.has(f.id)) : filas);
 });
 
+// Etiquetas: texto libre, hasta 10 por invitado, sin repetir (sin importar mayúsculas). Acepta lista o texto separado por comas.
+function etiquetasDe(v) {
+  const partes = Array.isArray(v) ? v : String(v ?? '').split(/[,;|\n]/);
+  const unicas = new Map();
+  for (const p of partes) {
+    const t = String(p ?? '').replace(/^\s*#/, '').replace(/\s+/g, ' ').trim().slice(0, 30);
+    if (t && !unicas.has(t.toLowerCase())) unicas.set(t.toLowerCase(), t);
+  }
+  return [...unicas.values()].slice(0, 10);
+}
+
+// Lista de etiquetas del evento: [{ nombre, color }] en el orden elegido, sin repetir (sin importar mayúsculas).
+// Al editar, cada una puede traer `antes` (su nombre anterior) para renombrarla en los invitados.
+const PALETA_ETQ = ['#2563eb', '#db2777', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#dc2626', '#65a30d', '#c026d3', '#0d9488'];
+const colorValido = (c) => (/^#[0-9a-f]{6}$/i.test(String(c || '')) ? String(c).toLowerCase() : null);
+function catalogoDe(v) {
+  const salida = [];
+  const vistos = new Set();
+  for (const x of Array.isArray(v) ? v : []) {
+    const [nombre] = etiquetasDe([typeof x === 'string' ? x : x?.nombre]);
+    if (!nombre || vistos.has(nombre.toLowerCase())) continue;
+    vistos.add(nombre.toLowerCase());
+    const antes = typeof x === 'object' && x?.antes ? txt(x.antes, 30) : '';
+    salida.push({ nombre, color: colorValido(x?.color) || PALETA_ETQ[salida.length % PALETA_ETQ.length], ...(antes ? { antes } : {}) });
+  }
+  return salida.slice(0, 40);
+}
+
+// Las etiquetas que no están en la lista del evento se agregan al final (salvo con guardar = false, para la vista previa).
+// Devuelve las nuevas y una función que escribe cada etiqueta como figura en la lista ("cena" → "Cena").
+async function asegurarCatalogo(eventoId, nombres, { q = query, guardar = true, colores = {} } = {}) {
+  const [fila] = await q('SELECT etiquetas FROM eventos WHERE id = $1', [eventoId]);
+  const actual = catalogoDe(fila?.etiquetas);
+  const mapa = new Map(actual.map((c) => [c.nombre.toLowerCase(), c.nombre]));
+  const nuevas = [];
+  for (const n of nombres) {
+    if (mapa.has(n.toLowerCase())) continue;
+    mapa.set(n.toLowerCase(), n);
+    nuevas.push(n);
+  }
+  if (guardar && nuevas.length) {
+    const agregar = nuevas.map((nombre, k) => ({ nombre, color: colorValido(colores[nombre]) || PALETA_ETQ[(actual.length + k) % PALETA_ETQ.length] }));
+    // Se suman con || para no pisar las que otro usuario haya agregado al mismo tiempo (los repetidos los descarta catalogoDe).
+    await q('UPDATE eventos SET etiquetas = etiquetas || $2::jsonb WHERE id = $1', [eventoId, JSON.stringify(agregar)]);
+  }
+  return { nuevas, unificar: (lista) => etiquetasDe(lista.map((t) => mapa.get(t.toLowerCase()) || t)) };
+}
+
 // En un evento de lista simple sólo el nombre es obligatorio (apellido y DNI, si vienen, se validan igual).
 function datosInvitado(b, tipos, simple = false) {
   const i = {
@@ -382,6 +459,7 @@ function datosInvitado(b, tipos, simple = false) {
     email: txt(b.email, 120),
     telefono: txt(b.telefono, 40),
     observaciones: txt(b.observaciones, 300),
+    etiquetas: etiquetasDe(b.etiquetas),
   };
   if (!i.nombre || (!simple && !i.apellido)) return { error: simple ? 'El nombre es obligatorio' : 'Nombre y apellido son obligatorios' };
   if ((!simple || i.dni) && (i.dni.length < 6 || i.dni.length > 9)) return { error: 'DNI inválido (6 a 9 dígitos)' };
@@ -405,10 +483,11 @@ r.post('/invitados', can('invitados.gestionar'), async (req, res) => {
   if (error) return bad(res, error);
   const otro = await dniOcupado(ev.id, i.dni);
   if (otro) return bad(res, `En este evento ya está ${quien(otro)} con el DNI ${i.dni}`, 409);
+  i.etiquetas = (await asegurarCatalogo(ev.id, i.etiquetas)).unificar(i.etiquetas);
   const row = await one(
-    `INSERT INTO invitados (evento_id, nombre, apellido, dni, tipo, mesa, acompanantes, email, telefono, observaciones, token)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
-    [ev.id, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones, nuevoToken()],
+    `INSERT INTO invitados (evento_id, nombre, apellido, dni, tipo, mesa, acompanantes, email, telefono, observaciones, token, etiquetas)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb) RETURNING id`,
+    [ev.id, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones, nuevoToken(), JSON.stringify(i.etiquetas)],
   );
   await log(req, 'invitado.crear', `${nombreInv(i)} – ${ev.nombre}`);
   res.status(201).json(row);
@@ -429,14 +508,41 @@ r.put('/invitados/:id', can('invitados.gestionar'), async (req, res) => {
   if (error) return bad(res, error);
   const otro = await dniOcupado(eventoId, i.dni, actual.id);
   if (otro) return bad(res, `En ese evento ya está ${quien(otro)} con el DNI ${i.dni}`, 409);
+  // Si el formulario no manda etiquetas (por ejemplo, una versión vieja de la app), se conservan las que tenía.
+  const etqs = 'etiquetas' in req.body ? i.etiquetas : actual.etiquetas || [];
+  i.etiquetas = (await asegurarCatalogo(eventoId, etqs)).unificar(etqs);
   await query(
     `UPDATE invitados SET evento_id = $1, nombre = $2, apellido = $3, dni = $4, tipo = $5, mesa = $6, acompanantes = $7,
-       email = $8, telefono = $9, observaciones = $10, actualizado = now() WHERE id = $11`,
-    [eventoId, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones, actual.id],
+       email = $8, telefono = $9, observaciones = $10, etiquetas = $11::jsonb, actualizado = now() WHERE id = $12`,
+    [eventoId, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones, JSON.stringify(i.etiquetas), actual.id],
   );
   const movido = eventoId !== actual.evento_id ? ` (movido a ${(await leerEvento(eventoId)).nombre})` : '';
   await log(req, 'invitado.editar', nombreInv(i) + movido);
   res.json({ ok: true, movido: !!movido });
+});
+
+// Etiquetado masivo: agrega y/o quita etiquetas a varios invitados del evento a la vez.
+r.post('/invitados/etiquetar', can('invitados.gestionar'), async (req, res) => {
+  const ev = await eventoPedido(req, res);
+  if (!ev) return;
+  const ids = new Set((Array.isArray(req.body.ids) ? req.body.ids : []).map(Number).filter(Number.isInteger));
+  const pedidas = etiquetasDe(req.body.agregar);
+  const quitar = new Set(etiquetasDe(req.body.quitar).map((t) => t.toLowerCase()));
+  if (!ids.size || (!pedidas.length && !quitar.size)) return bad(res, 'Elegí invitados y al menos una etiqueta');
+  const agregar = (await asegurarCatalogo(ev.id, pedidas)).unificar(pedidas);
+  const filas = (await query('SELECT id, etiquetas FROM invitados WHERE evento_id = $1', [ev.id])).filter((f) => ids.has(f.id));
+  let cambiados = 0;
+  await tx(async (t) => {
+    for (const f of filas) {
+      const antes = f.etiquetas || [];
+      const despues = etiquetasDe([...antes.filter((x) => !quitar.has(x.toLowerCase())), ...agregar]);
+      if (JSON.stringify(antes) === JSON.stringify(despues)) continue;
+      await t.query('UPDATE invitados SET etiquetas = $2::jsonb, actualizado = now() WHERE id = $1', [f.id, JSON.stringify(despues)]);
+      cambiados++;
+    }
+  });
+  await log(req, 'invitados.etiquetar', `${ev.nombre}: ${cambiados} invitados${agregar.length ? ` +${agregar.join(', ')}` : ''}${quitar.size ? ` −${[...quitar].join(', ')}` : ''}`);
+  res.json({ cambiados });
 });
 
 // Baja: anula la entrada (el QR deja de servir) pero conserva el historial. También permite reactivar.
@@ -500,19 +606,21 @@ r.post('/invitados/importar', can('invitados.gestionar'), async (req, res) => {
     if (i.dni) vistos.add(i.dni);
     validos.push(i);
   });
+  const todas = etiquetasDe(validos.flatMap((i) => i.etiquetas));
+  const cat = await asegurarCatalogo(ev.id, todas, { guardar: !probar && validos.length > 0 });
   if (!probar && validos.length) {
     await tx(async (t) => {
       for (const i of validos) {
         await t.query(
-          `INSERT INTO invitados (evento_id, nombre, apellido, dni, tipo, mesa, acompanantes, email, telefono, observaciones, token)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-          [ev.id, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones, nuevoToken()],
+          `INSERT INTO invitados (evento_id, nombre, apellido, dni, tipo, mesa, acompanantes, email, telefono, observaciones, token, etiquetas)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)`,
+          [ev.id, i.nombre, i.apellido, i.dni, i.tipo, i.mesa, i.acompanantes, i.email, i.telefono, i.observaciones, nuevoToken(), JSON.stringify(cat.unificar(i.etiquetas))],
         );
       }
     });
     await log(req, 'invitados.importar', `${ev.nombre}: ${validos.length} nuevos, ${duplicados.length} duplicados, ${errores.length} con error`);
   }
-  res.json({ validos: validos.length, importados: probar ? 0 : validos.length, errores, duplicados });
+  res.json({ validos: validos.length, importados: probar ? 0 : validos.length, errores, duplicados, etiquetas_nuevas: cat.nuevas });
 });
 
 // ───────── Tipos de entrada (ABM de cada cliente, comunes a todos sus eventos) ─────────
@@ -671,7 +779,7 @@ r.get('/puerta/buscar', can('puerta.escanear'), async (req, res) => {
   const filas = await query(
     `${SEL_INV}
      WHERE i.evento_id = $1
-       AND (translate(lower(i.apellido || ' ' || i.nombre || ' ' || i.nombre || ' ' || i.apellido),
+       AND (translate(lower(i.apellido || ' ' || i.nombre || ' ' || i.nombre || ' ' || i.apellido || ' ' || i.etiquetas::text),
                       'áàäâéèëêíìïîóòöôúùüûñç', 'aaaaeeeeiiiioooouuuunc') LIKE $2
             ${dni.length >= 3 ? 'OR i.dni LIKE $3' : ''})
      ORDER BY i.apellido, i.nombre LIMIT 20`,

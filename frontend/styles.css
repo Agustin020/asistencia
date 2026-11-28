@@ -497,7 +497,7 @@ a { color: var(--blue); }
 .ev-info { margin: -6px 0 12px; color: var(--muted); font-size: 14px; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
 .card.ev-actual { border-left: 4px solid var(--blue); }
 @media (max-width: 640px) {
-  .sel-evento { max-width: none; flex: 1 1 100%; }
+  .sel-evento { max-width: 100%; min-width: 0; width: 100%; flex: 1 1 100%; text-overflow: ellipsis; }
 }
 .pt-evento { width: 100%; background: #111827; color: #fff; border: 1px solid #334155; border-radius: 12px; padding: 12px; font-size: 16px; font-weight: 800; }
 .sel-cliente { background: #1e293b; color: #fff; border: 1px solid #334155; border-radius: 8px; padding: 5px 8px; font-weight: 800; font-size: 14px; max-width: 220px; }
@@ -523,3 +523,31 @@ a { color: var(--blue); }
 .ps-fila.ok .ps-nom small { color: #86efac; }
 .ps-acomp { color: #fbbf24; font-weight: 800; }
 .ps-vacio { color: #94a3b8; text-align: center; padding: 20px; }
+
+/* Etiquetas de invitados */
+.etq { --c: #2563eb; display: inline-block; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+  background: color-mix(in srgb, var(--c) var(--tag-bg-pct), var(--tag-base)); color: color-mix(in srgb, var(--c) var(--tag-tx-pct), var(--tag-ink)); border: 1px solid color-mix(in srgb, var(--c) 35%, transparent); }
+.etq-solida { display: inline-block; color: #fff; font-weight: 800; font-size: 15px; padding: 3px 12px; border-radius: 999px; margin: 2px; box-shadow: 0 0 0 2px rgba(255, 255, 255, .9); text-shadow: 0 1px 1px rgba(0, 0, 0, .35); }
+.pt-etq { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
+.etq-filtros { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+.etq-btn { --c: #2563eb; border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); background: color-mix(in srgb, var(--c) 12%, transparent); color: var(--text); border-radius: 999px; padding: 6px 12px; font-weight: 700; font-size: 14px; }
+.etq-btn small { font-weight: 600; opacity: .75; margin-left: 2px; }
+.etq-btn.on { background: var(--c); color: #fff; border-color: var(--c); }
+.etq-sug { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; margin-top: -4px; }
+.pt .etq-btn { color: #f1f5f9; }
+.pt-etqs { margin: 0; }
+.ps-nom > span { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.card .inv-sel { width: 20px; height: 20px; flex: none; align-self: flex-start; margin-top: 3px; }
+.card.sel { outline: 2px solid var(--blue); }
+.sel-barra { position: sticky; top: 64px; z-index: 5; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--surface); border: 1px solid var(--blue); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; box-shadow: var(--shadow); }
+.sel-barra b { margin-right: auto; }
+/* Elegir etiquetas y editar la lista del evento */
+.etq-campo .etq-sug { margin-top: 0; }
+.etq-mas { --c: #64748b; border-style: dashed; background: transparent; }
+.etq-vacia { align-self: center; }
+.etq-nueva { display: flex; gap: 8px; }
+.etq-nueva input { flex: 1; }
+.etq-editor { display: grid; gap: 6px; }
+.etq-fila { display: grid; grid-template-columns: 46px 1fr auto auto auto; gap: 6px; align-items: center; }
+.etq-fila input[type=color] { height: 38px; }
+.etq-fila .btn { padding: 6px 10px; }
