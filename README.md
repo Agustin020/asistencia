@@ -94,6 +94,68 @@ Creá un repositorio (puede ser privado) y subí esta carpeta. El `.gitignore` y
 - Los datos viven en Neon, así que no se pierden aunque Render se reinicie.
 - Al terminar el evento: exportá los CSV y, si querés, borrá el servicio y el proyecto de Neon.
 
+## Subir a un VPS propio con Coolify
+
+El repositorio trae un `Dockerfile`: Coolify construye la imagen, la publica con HTTPS en tu dominio y la
+vuelve a desplegar en cada push a `main`. La base es un PostgreSQL que crea Coolify en el mismo servidor.
+
+### 1. DNS
+
+En el panel de tu dominio, un registro **A** `asistencia` → IP del VPS (y `coolify` → la misma IP para el panel).
+
+### 2. Base de datos
+
+En Coolify: **+ New → Database → PostgreSQL 17**. Dejala **sin acceso público** y arrancala.
+En su pantalla copiá la **Postgres URL (internal)**: algo como `postgres://postgres:CLAVE@abc123xyz:5432/postgres`.
+
+En **Backups** programá uno diario (`0 4 * * *`) hacia un almacenamiento S3 (Cloudflare R2 o Backblaze B2 tienen
+capa gratis; se cargan en **Storages**). Así los backups no quedan sólo en el mismo VPS.
+
+### 3. Pasar los datos desde Neon (una sola vez)
+
+Hacelo en un momento sin uso, porque lo que se cargue en la versión vieja después de copiar no pasa. Por SSH en el VPS:
+
+```bash
+# 1) Copia de Neon (pegá la cadena de Neon entre comillas)
+docker run --rm postgres:17-alpine pg_dump "postgresql://...neon.tech/neondb?sslmode=require" --no-owner --no-acl -Fc > /root/neon.dump
+
+# 2) Nombre del contenedor de la base de Coolify (el que empieza con el ID que muestra Coolify)
+docker ps --format '{{.Names}}' | grep -v coolify
+
+# 3) Restaurar en esa base (reemplazá NOMBRE por el del paso 2)
+docker exec -i NOMBRE pg_restore -U postgres -d postgres --no-owner --no-acl --clean --if-exists < /root/neon.dump
+```
+
+Restaurá **antes** del primer despliegue de la app (paso 4): si la app arranca con la base vacía crea el usuario
+`admin`, y `--clean` lo reemplaza igual, pero así es más limpio. Al terminar, borrá `/root/neon.dump`.
+
+### 4. La aplicación
+
+**+ New → Application** → elegí el repositorio de GitHub (si es privado, conectalo con la GitHub App de Coolify) y la rama `main`.
+
+- **Build Pack:** `Dockerfile`. **Puerto:** `3000`.
+- **Domains:** `https://asistencia.tudominio.com` (Coolify saca el certificado solo; la cámara del celular necesita HTTPS).
+- **Health check:** ruta `/api/health`.
+- **Variables de entorno:**
+
+| Variable | Valor |
+|---|---|
+| `DATABASE_URL` | La URL **interna** de la base del paso 2 (sin SSL: la app lo detecta sola) |
+| `JWT_SECRET` | Un texto largo y aleatorio (`openssl rand -base64 48`). Si usás el mismo que en Render, nadie tiene que volver a iniciar sesión |
+| `ADMIN_PASSWORD` | Sólo se usa si la base está vacía |
+| `EVENT_NAME` | `Mendotaku` |
+| `SESSION_HOURS` | `24` |
+
+**Deploy.** En los logs tiene que aparecer `Asistencia lista … base de datos: Postgres`.
+
+### 5. Después
+
+- Probá entrar, ver invitados y escanear un QR desde el celular con la dirección nueva.
+- Los **QR ya enviados siguen sirviendo**: el código lleva sólo el token (no la dirección), y los tokens pasan con
+  la copia de la base. Lo que apunta a la dirección vieja es el **enlace personal** (`…onrender.com/i/…`): si los
+  invitados lo usan para mostrar su QR, dejá Render andando hasta el evento o reenviá las invitaciones desde la app nueva.
+- Cuando todo funcione, apagá el servicio de Render y, más adelante, el proyecto de Neon.
+
 ## Estructura
 
 ```
@@ -106,4 +168,5 @@ backend/
 frontend/
   index.html, styles.css, app.js
 render.yaml     despliegue en Render
+Dockerfile      imagen para Coolify u otro servidor con Docker
 ```

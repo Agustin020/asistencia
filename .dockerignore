@@ -1,0 +1,12 @@
+node_modules
+data
+.env
+.env.*
+!.env.example
+.git
+.claude
+docs
+*.log
+Dockerfile
+.dockerignore
+render.yaml

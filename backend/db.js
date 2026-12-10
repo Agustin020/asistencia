@@ -174,13 +174,28 @@ CREATE TABLE IF NOT EXISTS usuario_eventos (
 
 let impl;
 
+// SSL sí para bases en internet (Neon) y no para las locales o internas de Docker/Coolify (host sin puntos, ej. "postgres-abc123").
+// Se puede forzar con PGSSL=true/false o con ?sslmode= en la cadena.
+function usarSsl(url) {
+  if (process.env.PGSSL === 'false') return false;
+  if (process.env.PGSSL === 'true') return true;
+  try {
+    const u = new URL(url);
+    const modo = u.searchParams.get('sslmode');
+    if (modo) return modo !== 'disable';
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    return !(host === 'localhost' || host === '127.0.0.1' || host === '::1' || !host.includes('.'));
+  } catch {
+    return true;
+  }
+}
+
 export async function initDb() {
   const url = process.env.DATABASE_URL;
   if (url) {
-    const local = /@(localhost|127\.0\.0\.1)[:/]/.test(url);
     const pool = new pg.Pool({
       connectionString: url,
-      ssl: local || process.env.PGSSL === 'false' ? false : { rejectUnauthorized: false },
+      ssl: usarSsl(url) ? { rejectUnauthorized: false } : false,
       max: 5,
     });
     pool.on('error', (e) => console.error('Error en conexión inactiva de Postgres:', e.message));
