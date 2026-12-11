@@ -368,7 +368,7 @@ function infoEvento(e) {
   return partes.join(' · ');
 }
 
-const eventoActual = () => S.inv.eventos.find((e) => e.id === S.inv.eventoId);
+const eventoActual = () => S.inv?.eventos?.find((e) => e.id === S.inv.eventoId);
 const esSimple = () => eventoActual()?.modo === 'simple';
 // En una lista simple el nombre se muestra como lo cargaron (“Juan”, “Héctor Pizarro”); con QR, “Apellido, Nombre”.
 const nombreVisible = (i, simple = esSimple()) => (simple ? [i.nombre, i.apellido].filter(Boolean).join(' ') : `${i.apellido}, ${i.nombre}`);
@@ -1870,7 +1870,8 @@ function mostrarResultado(r) {
   else if (r.resultado === 'fuera_horario') detalle = `${esc(r.detalle)}. ${esc(textoVentana(r.ventana))}`;
   else if (r.resultado === 'error') detalle = esc(r.detalle);
   const grupo = i?.acompanantes ? `<div class="pt-grupo">Ingresa el grupo: <b>${1 + i.acompanantes} personas</b> (titular + ${i.acompanantes})</div>` : '';
-  const simple = P.modoSimple;
+  // Siempre booleano: con undefined, nombreVisible usaría su valor por defecto, que mira la pantalla de Invitados.
+  const simple = !!P.modoSimple;
   if (simple && r.resultado === 'usado') TITULOS.usado = '✖ YA HABÍA LLEGADO';
   if (simple && ok) TITULOS.valido = '✔ LLEGÓ';
   res.className = `pt-res ${ok ? 'verde' : 'rojo'}${simple ? ' pt-res-chica' : ''}`;
