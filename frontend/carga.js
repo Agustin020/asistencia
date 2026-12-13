@@ -17,6 +17,16 @@ const SEGUNDOS_NOMBRES = new Set(
     'lucia paula sol belen victoria florencia soledad eugenia fernanda alejandra gabriela andrea silvia susana rosa carolina cecilia emilia paz pia luz'
   ).split(' '),
 );
+// Los de arriba más otros frecuentes: sirven para darse cuenta de si la lista está como "Apellido Nombre".
+const NOMBRES = new Set([
+  ...SEGUNDOS_NOMBRES,
+  ...(
+    'juan pedro santiago tomas lucas mateo joaquin facundo gonzalo rodrigo diego hector ruben walter marcelo marcos emiliano emanuel franco bruno julian ' +
+    'mariano gustavo guillermo hernan leandro maximiliano federico esteban adrian cristian dario nestor omar sergio hugo benjamin valentin lautaro thiago ' +
+    'sofia camila micaela martina valentina julieta agustina rocio noelia natalia carla romina marta norma mirta monica patricia veronica viviana graciela ' +
+    'stella teresa lidia ester nora alicia adriana lorena yanina daniela florencia pilar catalina delfina milagros antonella abril candela brenda melina'
+  ).split(' '),
+]);
 const PARTICULAS = new Set(['de', 'del', 'la', 'las', 'los', 'di', 'da', 'dos', 'van', 'von', 'y']);
 
 // "JUAN PEREZ" o "juan perez" → "Juan Perez"; si ya mezcla mayúsculas y minúsculas se respeta.
@@ -104,7 +114,10 @@ function interpretarLinea(original, ctx) {
     l = l.replace(/\d[\d.-]*/g, ' ');
   }
 
-  const columnas = ctx.columnasComa || /[\t;|]/.test(l);
+  // "PÉREZ, JUAN ⇥ 30111222": la coma separa dentro de la primera columna
+  const primera = l.includes('\t') && l.split('\t').find((p) => /\p{L}/u.test(p));
+  const comaEnColumna = !!primera && /^[^,]*\p{L}[^,]*,[^,]*\p{L}[^,]*$/u.test(primera);
+  const columnas = !comaEnColumna && (ctx.columnasComa || /[\t;|]/.test(l));
   const coma = !columnas && l.includes(',');
   const partes = l
     .split(/[\t;|,/:]|\s[-–—]+\s/)
@@ -151,32 +164,43 @@ function interpretarLinea(original, ctx) {
       dudas.push(SEPARADOS);
       return partes.map((p, k) => cerrar({ ...d, ...separarNombre(p), acompanantes: k ? 0 : d.acompanantes }));
     }
-    if (!d.dni && !ctx.apellidoComa) dudas.push('lo tomé como “Apellido, Nombre”');
+    if (!d.dni && !ctx.apellidoComa && !comaEnColumna) dudas.push('lo tomé como “Apellido, Nombre”');
     notas.push(...partes.slice(2));
     return [cerrar({ ...d, apellido: partes[0], nombre: partes[1] })];
   }
   // Columnas "Nombre | Apellido": la primera es sólo el nombre si tiene una palabra o un segundo nombre conocido.
-  const soloNombre = partes[0].split(' ').slice(1).every((p) => SEGUNDOS_NOMBRES.has(norm(p)));
+  const soloNombre = ctx.apellidoPrimero || partes[0].split(' ').slice(1).every((p) => SEGUNDOS_NOMBRES.has(norm(p)));
   if (partes.length > 1 && soloNombre && (columnas || !partes[0].includes(' '))) {
     notas.push(...partes.slice(2));
-    return [cerrar({ ...d, nombre: partes[0], apellido: partes[1] })];
+    const [nombre, apellido] = ctx.apellidoPrimero ? [partes[1], partes[0]] : partes;
+    return [cerrar({ ...d, nombre, apellido })];
   }
   notas.push(...partes.slice(1));
   // "Juan y María Pérez" son dos invitados
   const dos = partes[0].match(/^(.+?)\s+(?:y|e|&)\s+(.+)$/i);
   if (dos && !d.dni) {
-    const a = separarNombre(dos[1]);
+    const a = separarNombre(dos[1], ctx.apellidoPrimero);
     const b = separarNombre(dos[2]);
     a.apellido ||= b.apellido;
     dudas.push(SEPARADOS);
     return [cerrar({ ...d, ...a }), cerrar({ ...d, ...b, acompanantes: 0 })];
   }
   if (dos) dudas.push('parecen dos personas con un solo DNI');
-  return [cerrar({ ...d, ...separarNombre(partes[0]) })];
+  return [cerrar({ ...d, ...separarNombre(partes[0], ctx.apellidoPrimero) })];
 }
 
 // Lista completa, como venga → filas para la planilla. `etiquetas` y `tipos` son los que ya existen, para reconocerlos.
-function interpretarLista(texto, { etiquetas = [], tipos = [] } = {}) {
+function interpretarLista(texto, conocidos = {}) {
+  const filas = leerRenglones(texto, conocidos, false);
+  // Si los nombres conocidos aparecen casi siempre en el lugar del apellido, la lista está como "Apellido Nombre".
+  const conApellido = filas.filter((f) => f.nombre && f.apellido);
+  const empieza = (s) => NOMBRES.has(norm(s).split(' ')[0]);
+  const bien = conApellido.filter((f) => empieza(f.nombre)).length;
+  const alReves = conApellido.filter((f) => !empieza(f.nombre) && norm(`${f.nombre} ${f.apellido}`).split(' ').slice(1).some((p) => NOMBRES.has(p))).length;
+  return alReves > 2 && alReves > bien * 3 && alReves > conApellido.length * 0.4 ? leerRenglones(texto, conocidos, true) : filas;
+}
+
+function leerRenglones(texto, { etiquetas = [], tipos = [] }, apellidoPrimero) {
   const lineas = String(texto || '')
     .replace(/[​-‏‪-‮﻿]/g, '')
     .replace(/ /g, ' ')
@@ -186,16 +210,14 @@ function interpretarLista(texto, { etiquetas = [], tipos = [] } = {}) {
     .filter((l) => l.trim());
   if (!lineas.length) return [];
 
-  // Pegado de una planilla con encabezados
-  const cab = lineas[0].split(/[\t;,|]/).map((c) => norm(c).trim());
-  const conocidas = cab.filter((c) => Object.values(COLUMNAS_INV).some((v) => v.includes(c)));
-  if (conocidas.length > 1 && cab.some((c) => COLUMNAS_INV.nombre.includes(c) || COLUMNAS_INV.completo.includes(c))) {
-    return filasDeTabla(parsearCSV(lineas.join('\n').replace(/\|/g, '\t')), true);
-  }
+  // Pegado de una planilla con encabezados (arriba puede tener un título)
+  const iCab = lineas.slice(0, 15).findIndex(esEncabezado);
+  if (iCab >= 0) return filasDeTabla(parsearCSV(lineas.slice(iCab).join('\n').replace(/\|/g, '\t')), true);
 
   // Mirando la lista entera: si casi todas tienen una coma, es "Apellido, Nombre"; si todas tienen las mismas, son columnas.
   const comas = lineas.map((l) => l.split(',').length - 1);
   const ctx = {
+    apellidoPrimero,
     mesa: '',
     etiqueta: '',
     etiquetas: new Map(etiquetas.map((t) => [norm(t), t])),
@@ -254,6 +276,74 @@ function interpretarLista(texto, { etiquetas = [], tipos = [] } = {}) {
   return filas;
 }
 
+function esEncabezado(linea) {
+  const cab = linea.split(/[\t;,|]/).map((c) => norm(c).replace(/[^a-z0-9/ ]/g, ' ').replace(/\s+/g, ' ').trim());
+  const conocidas = cab.filter((c) => Object.values(COLUMNAS_INV).some((v) => v.includes(c)));
+  return conocidas.length > 1 && cab.some((c) => COLUMNAS_INV.nombre.includes(c) || COLUMNAS_INV.completo.includes(c));
+}
+
+// Hojas leídas por el OCR → filas. `memoria` recuerda los encabezados para las hojas siguientes, que no suelen repetirlos.
+function interpretarHojas(paginas, conocidos, memoria = {}) {
+  const filas = [];
+  for (const p of paginas) {
+    let renglones = p.renglones.map((r) =>
+      r
+        .replace(/(?<![\p{L}\d])D\.?\s?N\.?\s?[1Il|](?![\p{L}\d])/gu, 'DNI')
+        // Letras confundidas con números dentro de un DNI, y espacios alrededor de los puntos
+        .replace(/(?<![\p{L}\d])[\dOoIl|][\dOoIl|.,]{6,10}(?![\p{L}\d])/gu, (t) => (t.replace(/\D/g, '').length < 5 ? t : t.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1')))
+        .replace(/(?<!\d)(\d{1,2})\s?[.,]\s?(\d{3})\s?[.,]\s?(\d{3})(?!\d)/g, '$1.$2.$3'),
+    );
+    // Si la hoja está como "Apellido, Nombre", un punto entre dos palabras es una coma mal leída
+    if (renglones.filter((r) => /\p{L}\s?,\s?\p{L}/u.test(r)).length > renglones.length / 2) {
+      renglones = renglones.map((r) => (r.includes(',') ? r : r.replace(/(\p{L}{3,})\s?\.\s?(?=\p{L}{3,})/u, '$1, ')));
+    }
+    if (p.columnas > 1) renglones = ordenarTabla(renglones, memoria);
+    filas.push(...interpretarLista(renglones.join('\n'), conocidos));
+  }
+  // Qué conviene comparar con la foto: lo que el OCR leyó con poca seguridad y los DNI más cortos que el resto
+  const dudosos = paginas.flatMap((p) => p.dudosos).map((t) => ({ t, palabras: norm(t).match(/[a-z]{3,}|\d{5,}/g) || [] }));
+  const cifras = (f) => String(f.dni || '').replace(/\D/g, '').length;
+  const casiTodosDe8 = filas.filter((f) => cifras(f) === 8).length > filas.length / 2;
+  for (const f of filas) {
+    const leido = new Set(norm(`${f.nombre} ${f.apellido || ''} ${String(f.dni || '').replace(/\D/g, '')}`).split(' '));
+    const d = dudosos.find(({ palabras }) => palabras.length && palabras.every((x) => leido.has(x)));
+    const avisos = [f.duda, d && `se leyó con poca claridad “${d.t}”`, casiTodosDe8 && cifras(f) && cifras(f) < 8 && `el DNI tiene ${cifras(f)} cifras: fijate si falta una`];
+    f.duda = avisos.filter(Boolean).join('; ');
+  }
+  return filas;
+}
+
+// Saca la numeración y las columnas vacías, y repone los encabezados de la hoja anterior si esta no los trae.
+function ordenarTabla(renglones, memoria) {
+  let tabla = renglones.map((r) => r.split('\t').map((c) => c.trim()));
+  const primera = (f) => f.findIndex(Boolean);
+  const numero = (f) => Number((f[primera(f)] || '').match(/^(\d{1,3})\s*[.)°º-]*(?:\s|$)/)?.[1]) || 0;
+  const n = tabla.map(numero);
+  const seguidos = n.filter((x, k) => x && n.slice(Math.max(0, k - 3), k).some((y) => y && x > y && x - y <= 3)).length;
+  if (seguidos > 2 && seguidos >= tabla.length * 0.5) {
+    tabla = tabla.map((f) => {
+      const k = primera(f);
+      const sinNumero = numero(f) ? /^\d{1,3}\s*[.)°º-]*\s*/ : /^(?:n\s?[°ºo.]*|nro\.?|num\.?|orden|#)(?:\s+|$)/i;
+      return f.map((c, j) => (j === k ? c.replace(sinNumero, '') : c));
+    });
+  }
+  const ancho = Math.max(...tabla.map((f) => f.length));
+  // Encabezado del DNI mal leído: se reconoce por lo que tiene abajo
+  const iCab = tabla.findIndex((f, k) => k < 15 && esEncabezado(f.join('\t')));
+  if (iCab >= 0 && !tabla[iCab].some((c) => COLUMNAS_INV.dni.includes(norm(c)))) {
+    const datos = tabla.slice(iCab + 1);
+    const esDni = (c) => /^\d{7,8}$/.test(String(c || '').replace(/[.\s]/g, ''));
+    const col = [...Array(ancho).keys()].find((j) => datos.filter((f) => esDni(f[j])).length > datos.length * 0.6);
+    if (col !== undefined) tabla[iCab][col] = 'DNI';
+  }
+  const usadas = [...Array(ancho).keys()].filter((j) => tabla.filter((f) => f.length > 1 && f[j]).length > 1);
+  const lineas = tabla.map((f) => (f.length > 1 ? usadas.map((j) => f[j] || '').join('\t') : f[0]));
+  const cab = lineas.slice(0, 15).find(esEncabezado);
+  if (cab) Object.assign(memoria, { cab, columnas: usadas.length });
+  else if (memoria.cab && memoria.columnas === usadas.length) lineas.unshift(memoria.cab);
+  return lineas;
+}
+
 // ───────── Foto o PDF ─────────
 
 const aBase64 = (blob) =>
@@ -301,6 +391,9 @@ const MAX_PLANILLA = 400; // con más filas no se edita en pantalla: se corrige 
 function modalImportarInvitados() {
   const simple = esSimple();
   const ia = !!S.inv.ajustes.lector_ia;
+  const ocr = !!S.inv.ajustes.lector_ocr;
+  const conocidos = { etiquetas: catalogo(), tipos: simple ? [] : S.inv.ajustes.tipos_lista };
+  const memoria = {}; // encabezados de la tabla, para las hojas siguientes
   let filas = [];
   let origen = '';
   let editada = false; // se corrigió algo a mano: el texto no la pisa sin avisar
@@ -331,12 +424,19 @@ function modalImportarInvitados() {
       </div>
       <div data-panel="foto" hidden>
         ${
-          ia
-            ? `<p class="hint">Sacá una foto de la lista, impresa o escrita a mano, o subí una fotocopia escaneada. Si tiene varias hojas, elegí todas juntas. Que se vea derecha, completa y con buena luz.</p>
+          ia || ocr
+            ? `${
+                ia && ocr
+                  ? `<div class="pills small carga-con">
+                      <label class="pill on"><input type="radio" name="impCon" value="ocr" checked> Lista impresa</label>
+                      <label class="pill"><input type="radio" name="impCon" value="ia"> Escrita a mano (IA)</label></div>`
+                  : ''
+              }
+               <p class="hint">Sacá una foto de la lista${ia ? '' : ' <b>impresa</b>'} o subí una fotocopia escaneada. Si tiene varias hojas, elegí todas juntas, en orden. Que se vea derecha, completa y con buena luz.${ia ? '' : ' Las listas escritas a mano no se leen bien: conviene pasarlas a texto.'}</p>
                <div class="toolbar"><input type="file" id="impFoto" accept="image/*,application/pdf" multiple></div>
-               <p class="hint">La foto se envía a un servicio de IA (Anthropic) sólo para leerla. Este sistema no la guarda.</p>
+               <p class="hint" id="impPrivado"></p>
                <div id="impVistas" class="carga-vistas"></div>`
-            : `<p class="hint">La lectura de fotos todavía no está activada en este servidor. ${S.user.plataforma ? 'Para activarla, cargá la variable <b>ANTHROPIC_API_KEY</b> en el servidor (está explicado en el README).' : 'Pedile al administrador que la active.'}</p>`
+            : `<p class="hint">La lectura de fotos todavía no está activada en este servidor. ${S.user.plataforma ? 'Para activarla, instalá el servicio de OCR o cargá una clave de IA (está explicado en el README).' : 'Pedile al administrador que la active.'}</p>`
         }
       </div>
       <div data-panel="excel" hidden>
@@ -550,7 +650,6 @@ function modalImportarInvitados() {
 
   const desdeTexto = () => {
     estado('');
-    const conocidos = { etiquetas: catalogo(), tipos: simple ? [] : S.inv.ajustes.tipos_lista };
     return ponerFilas(interpretarLista(el('#impTexto').value, conocidos), 'en el texto').catch(avisarError);
   };
   el('#impTexto').oninput = () => {
@@ -561,7 +660,7 @@ function modalImportarInvitados() {
   el('#impReinterpretar').onclick = desdeTexto;
   setTimeout(() => el('#impTexto')?.focus(), 30);
 
-  // Bloquea la ventana mientras la IA lee.
+  // Bloquea la ventana mientras se lee.
   async function leer(tarea) {
     clearTimeout(esperaTexto);
     leyendo = true;
@@ -580,7 +679,10 @@ function modalImportarInvitados() {
     }
     await revisar().catch(avisarError);
   }
-  const pedirLectura = async (cuerpo) => (await api('/invitados/leer', { method: 'POST', body: { evento_id: S.inv.eventoId, ...cuerpo } })).invitados;
+  const pedirLectura = async (cuerpo) => {
+    const r = await api('/invitados/leer', { method: 'POST', body: { evento_id: S.inv.eventoId, ...cuerpo } });
+    return r.paginas ? interpretarHojas(r.paginas, conocidos, memoria) : r.invitados;
+  };
 
   if (ia) {
     el('#impTextoIA').onclick = () => {
@@ -593,6 +695,20 @@ function modalImportarInvitados() {
         estado(leidos.length ? '' : 'No se encontraron invitados en el texto', !leidos.length);
       });
     };
+  }
+  if (ia || ocr) {
+    let con = ocr ? 'ocr' : 'ia';
+    const pintarPrivado = () =>
+      (el('#impPrivado').textContent =
+        con === 'ocr' ? 'La foto se lee en el propio servidor: no se envía a terceros ni se guarda.' : 'La foto se envía a un servicio de IA (Anthropic) sólo para leerla. Este sistema no la guarda.');
+    pintarPrivado();
+    for (const r of m.el.querySelectorAll('[name=impCon]')) {
+      r.onchange = () => {
+        con = r.value;
+        for (const x of m.el.querySelectorAll('[name=impCon]')) x.parentElement.classList.toggle('on', x.checked);
+        pintarPrivado();
+      };
+    }
     el('#impFoto').onchange = (e) => {
       const archivos = [...e.target.files].slice(0, 10);
       e.target.value = '';
@@ -612,7 +728,7 @@ function modalImportarInvitados() {
                 `<a href="${vista}" target="_blank" rel="noopener" title="Ver ${esc(file.name)} en grande"><img src="${vista}" alt="${esc(file.name)}"></a>`,
               );
             }
-            const leidos = await pedirLectura({ archivo });
+            const leidos = await pedirLectura({ archivo, con });
             total += leidos.length;
             if (leidos.length) {
               await ponerFilas(leidos, 'leídos', { agregar: true }); // se suman a lo que ya estaba en la planilla

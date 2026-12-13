@@ -30,16 +30,22 @@ misma planilla para revisar y corregir antes de guardar:
 
 - **Pegar texto**, como lo mandaron: de WhatsApp, numerado, separado por comas, con secciones (`Cena:`, `Mesa 4`) o copiado
   de Excel. Separa nombre, apellido, DNI, teléfono, mesa, etiquetas y acompañantes (`+2`, `y señora`, `4 personas`). No usa IA.
-- **Foto o PDF** de una lista impresa o escrita a mano, una o varias hojas. La lee una IA (Claude, de Anthropic). Con la IA
-  activada también aparece **Interpretar con IA** para textos muy desordenados.
+- **Foto o PDF**, una o varias hojas. Hay dos lectores, que se activan por separado:
+  - **Lista impresa:** el servicio de OCR propio (carpeta `ocr/`). Es gratis y la foto no sale de tu servidor.
+  - **Escrita a mano (IA):** Claude, de Anthropic. Es pago y la foto se envía a Anthropic. Con la IA activada también
+    aparece **Interpretar con IA** para textos muy desordenados.
 - **Excel o CSV**, con los encabezados en la primera fila.
 
 La planilla marca en rojo lo que falta (en eventos con QR cada invitado necesita apellido y DNI) y en amarillo lo que
 conviene mirar: letras dudosas o nombres que ya están en el evento. Las filas incompletas quedan en pantalla después de cargar.
 
-**Activar la lectura de fotos:** creá una clave en [platform.claude.com](https://platform.claude.com) (es un servicio pago,
-se cobra por uso y conviene ponerle un límite de gasto) y cargala en el servidor como `ANTHROPIC_API_KEY`. Sin la clave, todo lo demás funciona igual. Las fotos se envían a
-Anthropic para leerlas y este sistema no las guarda. Hay un tope de 60 lecturas por hora por cliente.
+**Activar la lectura de fotos:**
+
+- **OCR:** desplegá el servicio de la carpeta `ocr/` ([paso 6 de la guía de Coolify](#6-opcional-lectura-de-listas-impresas-ocr)) y cargá en la app `OCR_URL` y `OCR_TOKEN`.
+- **IA:** creá una clave en [platform.claude.com](https://platform.claude.com) (se cobra por uso y conviene ponerle un
+  límite de gasto) y cargala como `ANTHROPIC_API_KEY`. Hay un tope de 60 lecturas por hora por cliente.
+
+Sin ninguno de los dos, todo lo demás funciona igual. El sistema no guarda las fotos.
 
 ### Permisos disponibles
 
@@ -163,7 +169,8 @@ Restaurá **antes** del primer despliegue de la app (paso 4): si la app arranca 
 | `ADMIN_PASSWORD` | Sólo se usa si la base está vacía |
 | `EVENT_NAME` | `Mendotaku` |
 | `SESSION_HOURS` | `24` |
-| `ANTHROPIC_API_KEY` | Opcional: activa la lectura de listas desde una foto |
+| `OCR_URL`, `OCR_TOKEN` | Opcional: lectura de listas impresas (paso 6) |
+| `ANTHROPIC_API_KEY` | Opcional: lectura con IA, también de listas manuscritas (pago) |
 
 **Deploy.** En los logs tiene que aparecer `Asistencia lista … base de datos: Postgres`.
 
@@ -174,6 +181,35 @@ Restaurá **antes** del primer despliegue de la app (paso 4): si la app arranca 
   la copia de la base. Lo que apunta a la dirección vieja es el **enlace personal** (`…onrender.com/i/…`): si los
   invitados lo usan para mostrar su QR, dejá Render andando hasta el evento o reenviá las invitaciones desde la app nueva.
 - Cuando todo funcione, apagá el servicio de Render y, más adelante, el proyecto de Neon.
+
+### 6. Opcional: lectura de listas impresas (OCR)
+
+Es un servicio aparte, en su propio contenedor, que sólo usa la app por la red interna. Reservale 1 GB de memoria
+(usa unos 450 MB). Con 2 CPU tarda alrededor de 10 segundos por hoja, y lee de a una por vez.
+
+1. Generá una clave para que la app y el servicio se reconozcan: `openssl rand -hex 32`.
+2. **+ New → Application**, el mismo repositorio y la rama `main`, en el **mismo servidor y destino** que la app:
+   - **Build Pack:** `Dockerfile`. **Base Directory:** `/ocr`. **Dockerfile Location:** `/Dockerfile`.
+   - **Ports Exposes:** `8000`.
+   - **Domains:** vacío. Si Coolify completó uno solo, borralo: este servicio no tiene que verse desde internet.
+   - **Network Aliases** (en *Network*): `mendotaku-ocr`. Es el nombre fijo con el que lo encuentra la app.
+   - Si hay **health check**, la ruta es `/salud`.
+   - Variable de entorno `OCR_TOKEN`: la clave del punto 1. Opcional: `OCR_HILOS` (2 si no se indica; poné 1 si el VPS tiene una sola CPU).
+3. **Deploy.** En los logs tiene que aparecer `OCR listo en el puerto 8000`.
+4. En la app principal agregá estas variables y tocá **Redeploy**:
+
+| Variable | Valor |
+|---|---|
+| `OCR_URL` | `http://mendotaku-ocr:8000` |
+| `OCR_TOKEN` | La misma clave del punto 1 |
+
+Si la app avisa que "el servicio de lectura no responde", revisá que los dos estén en el mismo destino y que el alias sea igual al de `OCR_URL`.
+
+Para probarlo en tu PC: `docker build -t mendotaku-ocr ocr` y
+`docker run -p 127.0.0.1:8000:8000 -e OCR_TOKEN=una-clave-de-prueba mendotaku-ocr`, con `OCR_URL=http://localhost:8000` en el `.env`.
+
+Usa [RapidOCR](https://github.com/RapidAI/RapidOCR) con los modelos de PaddleOCR. Los modelos van dentro de la imagen: no descarga nada al arrancar. Las estadísticas de uso que trae el motor están apagadas: el servicio no abre conexiones hacia afuera.
+Está pensado para texto impreso; la letra manuscrita no la lee bien.
 
 ## Estructura
 
@@ -187,5 +223,6 @@ backend/
 frontend/
   index.html, styles.css, app.js
 render.yaml     despliegue en Render
+ocr/            servicio aparte que lee listas impresas (Python, con su propio Dockerfile)
 Dockerfile      imagen para Coolify u otro servidor con Docker
 ```

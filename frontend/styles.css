@@ -425,6 +425,10 @@ a { color: var(--blue); }
 /* Carga de invitados: opciones y planilla para revisar */
 .modal:has(.carga-op) { max-width: 980px; }
 .carga-op { margin-bottom: 12px; }
+.carga-con { margin-bottom: 10px; }
+.carga-con label { cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.carga-con input { position: absolute; opacity: 0; pointer-events: none; }
+.carga-con label:has(:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
 .carga-vistas { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .carga-vistas img { height: 120px; max-width: 200px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); display: block; }
 .leyendo #impEstado { font-weight: 700; color: var(--text); animation: latir 1.2s ease-in-out infinite alternate; }

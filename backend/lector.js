@@ -1,6 +1,7 @@
-// Lectura de listas de invitados con IA: una foto, fotocopia o PDF (también manuscritos) o un texto desordenado.
-// Sólo propone filas: nada se guarda hasta que la persona las revisa y las importa. Las fotos no se almacenan.
-// Necesita ANTHROPIC_API_KEY; sin ella la app funciona igual y la opción de la foto avisa que falta configurarla.
+// Lectura de listas de invitados desde una foto, fotocopia o PDF. Hay dos lectores, y cada uno se activa por separado:
+//   - OCR (OCR_URL + OCR_TOKEN): el servicio propio de la carpeta ocr/. Gratis, para listas impresas; devuelve texto.
+//   - IA (ANTHROPIC_API_KEY): servicio pago, también para listas manuscritas o un texto desordenado; devuelve filas.
+// Sólo proponen: nada se guarda hasta que la persona revisa las filas y las importa. Las fotos no se almacenan.
 import Anthropic from '@anthropic-ai/sdk';
 
 const MODELO = 'claude-opus-5-5';
@@ -10,6 +11,7 @@ const MAX_TEXTO = 40_000;
 const MAX_POR_HORA = 60; // lecturas por cliente, para que un error o un abuso no dispare el gasto
 
 export const lectorDisponible = () => !!process.env.ANTHROPIC_API_KEY;
+export const ocrDisponible = () => !!(process.env.OCR_URL && process.env.OCR_TOKEN);
 
 let cliente;
 const ia = () => (cliente ??= new Anthropic({ timeout: 150_000, maxRetries: 1 }));
@@ -63,13 +65,45 @@ function contarUso(clienteId) {
   usos.set(clienteId, [...recientes, Date.now()]);
 }
 
+function validarArchivo(archivo) {
+  const tipo = String(archivo?.tipo || '');
+  const datos = String(archivo?.datos || '');
+  if (tipo !== 'application/pdf' && !TIPOS_IMAGEN.includes(tipo)) throw aviso('Subí una foto (JPG, PNG o WebP) o un PDF');
+  if (!datos || !/^[A-Za-z0-9+/]+=*$/.test(datos)) throw aviso('El archivo llegó vacío o dañado');
+  if (datos.length > MAX_BASE64) throw aviso('El archivo es demasiado grande (máximo 3,5 MB)', 413);
+  return { tipo, datos };
+}
+
+// Lee una hoja impresa con el servicio de OCR. Devuelve sus páginas (renglones de texto); el navegador interpreta los invitados.
+export async function leerConOCR(archivo) {
+  if (!ocrDisponible()) throw aviso('La lectura de listas impresas no está configurada en el servidor (faltan OCR_URL y OCR_TOKEN)', 503);
+  const { datos } = validarArchivo(archivo);
+  let r;
+  let cuerpo;
+  try {
+    r = await fetch(`${process.env.OCR_URL.trim().replace(/\/+$/, '')}/leer`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.OCR_TOKEN.trim()}`, 'Content-Type': 'application/octet-stream' },
+      body: Buffer.from(datos, 'base64'),
+      signal: AbortSignal.timeout(180_000),
+    });
+    cuerpo = await r.json();
+  } catch (e) {
+    console.error('OCR:', e.name, e.cause?.code || e.message);
+    if (e.name === 'TimeoutError') throw aviso('La lectura tardó demasiado. Probá con menos hojas por vez.', 504);
+    throw aviso('El servicio de lectura no responde. Probá de nuevo en un minuto o avisale al administrador.', 502);
+  }
+  if (r.status === 401) {
+    console.error('OCR: la clave OCR_TOKEN no coincide con la del servicio');
+    throw aviso('La clave del servicio de lectura no coincide. Avisale al administrador.', 502);
+  }
+  if (!r.ok) throw aviso(String(cuerpo?.error || 'El servicio de lectura no pudo procesar el archivo'), r.status >= 500 && r.status !== 503 ? 502 : r.status);
+  return Array.isArray(cuerpo?.paginas) ? cuerpo.paginas : [];
+}
+
 function contenidoDe({ archivo, texto: t }) {
   if (archivo) {
-    const tipo = String(archivo.tipo || '');
-    const datos = String(archivo.datos || '');
-    if (tipo !== 'application/pdf' && !TIPOS_IMAGEN.includes(tipo)) throw aviso('Subí una foto (JPG, PNG o WebP) o un PDF');
-    if (!datos || !/^[A-Za-z0-9+/]+=*$/.test(datos)) throw aviso('El archivo llegó vacío o dañado');
-    if (datos.length > MAX_BASE64) throw aviso('El archivo es demasiado grande (máximo 3,5 MB)', 413);
+    const { tipo, datos } = validarArchivo(archivo);
     return [
       { type: tipo === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: tipo, data: datos } },
       { type: 'text', text: 'Extraé los invitados de esta lista.' },

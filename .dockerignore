@@ -6,6 +6,7 @@ data
 .git
 .claude
 docs
+ocr
 *.log
 Dockerfile
 .dockerignore

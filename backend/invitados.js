@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { query, one, tx } from './db.js';
 import { auth, can, log, clienteActual } from './auth.js';
-import { leerLista, lectorDisponible } from './lector.js';
+import { leerConOCR, leerLista, lectorDisponible, ocrDisponible } from './lector.js';
 
 const bad = (res, error, status = 400) => res.status(status).json({ error });
 const txt = (s, max = 200) => String(s ?? '').trim().slice(0, max);
@@ -200,7 +200,7 @@ r.get('/ajustes', can('invitados.ver', 'puerta.escanear'), async (req, res) => {
   const c = clienteActual(req, res);
   if (!c) return;
   const tipos = await leerTipos(c);
-  res.json({ tipos, tipos_lista: tipos.map((t) => t.nombre), mensaje_def: MENSAJE_DEF, lector_ia: lectorDisponible() });
+  res.json({ tipos, tipos_lista: tipos.map((t) => t.nombre), mensaje_def: MENSAJE_DEF, lector_ia: lectorDisponible(), lector_ocr: ocrDisponible() });
 });
 
 // ───────── Eventos (ABM) ─────────
@@ -590,8 +590,13 @@ r.post('/invitados/leer', can('invitados.gestionar'), async (req, res) => {
   const ev = await eventoPedido(req, res);
   if (!ev) return;
   try {
+    if (req.body.con === 'ocr') {
+      const paginas = await leerConOCR(req.body.archivo);
+      await log(req, 'invitados.leer', `${ev.nombre}: ${paginas.length === 1 ? '1 hoja leída' : `${paginas.length} hojas leídas`} con OCR`);
+      return res.json({ paginas });
+    }
     const invitados = await leerLista({ archivo: req.body.archivo, texto: req.body.texto }, ev.cliente_id);
-    await log(req, 'invitados.leer', `${ev.nombre}: ${invitados.length} leídos de ${req.body.archivo ? 'una foto o PDF' : 'un texto'}`);
+    await log(req, 'invitados.leer', `${ev.nombre}: ${invitados.length} leídos con IA de ${req.body.archivo ? 'una foto o PDF' : 'un texto'}`);
     res.json({ invitados });
   } catch (e) {
     if (!e.aviso) throw e;
