@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { query, one, tx } from './db.js';
 import { auth, can, log, clienteActual } from './auth.js';
+import { leerLista, lectorDisponible } from './lector.js';
 
 const bad = (res, error, status = 400) => res.status(status).json({ error });
 const txt = (s, max = 200) => String(s ?? '').trim().slice(0, max);
@@ -199,7 +200,7 @@ r.get('/ajustes', can('invitados.ver', 'puerta.escanear'), async (req, res) => {
   const c = clienteActual(req, res);
   if (!c) return;
   const tipos = await leerTipos(c);
-  res.json({ tipos, tipos_lista: tipos.map((t) => t.nombre), mensaje_def: MENSAJE_DEF });
+  res.json({ tipos, tipos_lista: tipos.map((t) => t.nombre), mensaje_def: MENSAJE_DEF, lector_ia: lectorDisponible() });
 });
 
 // ───────── Eventos (ABM) ─────────
@@ -584,6 +585,20 @@ r.delete('/invitados/:id', can('invitados.gestionar'), async (req, res) => {
   res.json({ ok: true });
 });
 
+// Lee una lista con IA (foto, PDF o texto) y devuelve las filas para revisar. No guarda nada.
+r.post('/invitados/leer', can('invitados.gestionar'), async (req, res) => {
+  const ev = await eventoPedido(req, res);
+  if (!ev) return;
+  try {
+    const invitados = await leerLista({ archivo: req.body.archivo, texto: req.body.texto }, ev.cliente_id);
+    await log(req, 'invitados.leer', `${ev.nombre}: ${invitados.length} leídos de ${req.body.archivo ? 'una foto o PDF' : 'un texto'}`);
+    res.json({ invitados });
+  } catch (e) {
+    if (!e.aviso) throw e;
+    bad(res, e.message, e.status);
+  }
+});
+
 // Importación masiva al evento elegido: el navegador lee el Excel/CSV y manda las filas ya separadas en columnas.
 // Valida obligatorios y duplicados (contra el evento y dentro del mismo archivo). Con `probar`, no guarda nada.
 r.post('/invitados/importar', can('invitados.gestionar'), async (req, res) => {
@@ -602,7 +617,7 @@ r.post('/invitados/importar', can('invitados.gestionar'), async (req, res) => {
     const { i, error } = datosInvitado(f, tipos, ev.modo === 'simple');
     if (error) return errores.push(`Fila ${linea}: ${error}`);
     if (i.dni && existentes.has(i.dni)) return duplicados.push(`Fila ${linea}: DNI ${i.dni} (${i.apellido}, ${i.nombre}) ya está en este evento`);
-    if (i.dni && vistos.has(i.dni)) return duplicados.push(`Fila ${linea}: DNI ${i.dni} repetido en el archivo`);
+    if (i.dni && vistos.has(i.dni)) return duplicados.push(`Fila ${linea}: DNI ${i.dni} repetido en esta lista`);
     if (i.dni) vistos.add(i.dni);
     validos.push(i);
   });

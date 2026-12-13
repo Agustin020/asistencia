@@ -824,6 +824,7 @@ async function exportarInvitadosExcel() {
 
 const COLUMNAS_INV = {
   nombre: ['nombre', 'nombres'],
+  completo: ['nombre y apellido', 'apellido y nombre', 'nombres y apellidos', 'apellidos y nombres', 'nombre completo', 'invitado', 'invitados'],
   apellido: ['apellido', 'apellidos'],
   dni: ['dni', 'documento', 'doc', 'nro de documento', 'numero de documento', 'n de documento', 'nro documento'],
   tipo: ['tipo', 'tipo de entrada', 'entrada', 'categoria'],
@@ -886,6 +887,11 @@ async function leerArchivoInvitados(file, simple = false) {
     try { texto = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { texto = new TextDecoder('windows-1252').decode(buf); }
     tabla = parsearCSV(texto.replace(/^﻿/, ''));
   }
+  return filasDeTabla(tabla, simple);
+}
+
+// Tabla con encabezados → filas de invitados, reconociendo las columnas por su título.
+function filasDeTabla(tabla, simple = false) {
   const iCab = tabla.findIndex((f) => f.some((c) => String(c).trim()));
   if (iCab < 0) throw new Error('El archivo está vacío');
   const claveCol = (h) => norm(h).replace(/[^a-z0-9/ ]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -895,7 +901,9 @@ async function leerArchivoInvitados(file, simple = false) {
     const campo = Object.keys(COLUMNAS_INV).find((c) => COLUMNAS_INV[c].includes(k));
     if (campo && !(campo in mapa)) mapa[campo] = col;
   });
-  const faltan = (simple ? ['nombre'] : ['nombre', 'apellido', 'dni']).filter((c) => !(c in mapa));
+  const junto = 'completo' in mapa && !('nombre' in mapa) && !('apellido' in mapa); // nombre y apellido en una sola columna
+  const apellidoPrimero = junto && claveCol(tabla[iCab][mapa.completo]).startsWith('apellido');
+  const faltan = (simple ? ['nombre'] : ['nombre', 'apellido', 'dni']).filter((c) => !(c in mapa) && !(junto && c !== 'dni'));
   if (faltan.length) {
     throw new Error(`Faltan columnas obligatorias: ${faltan.join(', ')}. Encabezados encontrados: ${tabla[iCab].filter(Boolean).join(', ') || '(ninguno)'}`);
   }
@@ -906,6 +914,11 @@ async function leerArchivoInvitados(file, simple = false) {
     .map(({ f, linea }) => {
       const fila = { _linea: linea };
       for (const [campo, col] of Object.entries(mapa)) fila[campo] = String(f[col] ?? '').trim();
+      if (junto) {
+        const [ape, nom] = fila.completo.replace(/\s+/g, ' ').split(/ ?, ?/);
+        Object.assign(fila, nom ? { nombre: nom, apellido: ape } : separarNombre(ape, apellidoPrimero));
+      }
+      delete fila.completo;
       return fila;
     });
 }
@@ -924,125 +937,6 @@ async function descargarPlantillaInvitados() {
   }
   const buf = await wb.xlsx.writeBuffer();
   descargarBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'plantilla-invitados.xlsx');
-}
-
-// Lista pegada: un invitado por línea. Se ignoran viñetas y numeración; "+N" son acompañantes y "#Algo" etiquetas
-// (por ejemplo "Pochi +2 #Cena #Baile").
-function filasDesdeTexto(texto) {
-  return String(texto || '')
-    .split(/\r?\n/)
-    .map((l, n) => ({ l: l.replace(/^\s*(?:[-*•·]|\d+\s*[.)-])\s*/, '').trim(), linea: n + 1 }))
-    .filter(({ l }) => l)
-    .map(({ l, linea }) => {
-      const acomp = l.match(/\+\s*(\d{1,2})(?=\s|#|$)/);
-      const sinAcomp = acomp ? l.slice(0, acomp.index) + ' ' + l.slice(acomp.index + acomp[0].length) : l;
-      const [antes, ...etiquetas] = sinAcomp.split('#');
-      const nombre = antes.trim().replace(/\s+/g, ' ');
-      const [primero, ...resto] = nombre.split(' ');
-      return {
-        _linea: linea,
-        nombre: primero,
-        apellido: resto.join(' '),
-        acompanantes: acomp ? Number(acomp[1]) : 0,
-        etiquetas: etiquetas.map((t) => t.trim()).filter(Boolean),
-      };
-    });
-}
-
-function modalImportarInvitados() {
-  const simple = esSimple();
-  let filas = null;
-  const m = modal({
-    title: `${simple ? 'Cargar lista' : 'Importar invitados'} · ${eventoActual().nombre}`,
-    wide: true,
-    body: simple
-      ? `
-      <label class="field"><span>Pegá la lista: un invitado por línea</span>
-        <textarea id="impTexto" rows="10" placeholder="Juan&#10;Pochi +2&#10;Héctor Pizarro"></textarea>
-        <small>Alcanza con el nombre o apodo. Para sumar acompañantes, agregá “+N” (por ejemplo “Pochi +2”) y para etiquetas, “#” (por ejemplo “Pochi +2 #Cena #Baile”). Se ignoran las líneas vacías y las viñetas o números del principio.</small></label>
-      <p class="hint" style="margin-top:12px">O subí un Excel/CSV con al menos la columna <b>Nombre</b> (Apellido, DNI, Mesa, Acompañantes, Etiquetas, Teléfono y Observaciones son opcionales).</p>
-      <div class="toolbar" style="margin-top:6px"><input type="file" id="impArchivo" accept=".xlsx,.csv,text/csv"></div>
-      <div id="impRes"></div>`
-      : `
-      <p class="hint">Excel (.xlsx) o CSV con una fila por invitado. Columnas obligatorias: <b>Nombre, Apellido y DNI</b>.
-        Opcionales: Tipo, Mesa, Acompañantes, Etiquetas (separadas por coma), Email, Teléfono y Observaciones. Cada invitado nuevo recibe su QR automáticamente.</p>
-      <div class="toolbar" style="margin-top:10px">
-        <input type="file" id="impArchivo" accept=".xlsx,.csv,text/csv">
-        <button class="btn sm" type="button" id="impPlantilla">Descargar plantilla</button>
-      </div>
-      <div id="impRes"></div>`,
-    actions: [
-      { label: 'Cancelar', cls: 'ghost', onClick: (c) => c() },
-      {
-        label: 'Importar',
-        cls: 'primary',
-        onClick: async (close, b) => {
-          if (!filas) return;
-          b.disabled = true;
-          try {
-            const r = await api('/invitados/importar', { method: 'POST', body: { evento_id: S.inv.eventoId, filas } });
-            close();
-            const salteadas = r.duplicados.length + r.errores.length;
-            toast(`${r.importados} invitados ${simple ? 'cargados' : 'importados con su QR'}${salteadas ? ` · ${salteadas} filas salteadas` : ''}`, { tipo: 'ok' });
-            await refrescarCatalogo();
-            await recargarInvitados(true);
-            pintarInvitados();
-          } catch (e) {
-            toastError(e);
-            b.disabled = false;
-          }
-        },
-      },
-    ],
-  });
-  const boton = $('footer .primary', m.el);
-  boton.disabled = true;
-  const res = $('#impRes', m.el);
-  // Prueba la carga en el servidor (sin guardar) y muestra cuántos entran, duplicados y errores.
-  const revisar = async (leidas, origen) => {
-    filas = null;
-    boton.disabled = true;
-    if (!leidas.length) return (res.innerHTML = '');
-    res.innerHTML = '<p class="hint">Revisando…</p>';
-    const r = await api('/invitados/importar', { method: 'POST', body: { evento_id: S.inv.eventoId, filas: leidas, probar: true } });
-    const lista = (titulo, items, cls) =>
-      items.length
-        ? `<details class="imp-det" ${items.length <= 8 ? 'open' : ''}><summary class="${cls}">${titulo} (${items.length})</summary><ul>${items
-            .slice(0, 200)
-            .map((x) => `<li>${esc(x)}</li>`)
-            .join('')}${items.length > 200 ? `<li>… y ${items.length - 200} más</li>` : ''}</ul></details>`
-        : '';
-    const personas = leidas.reduce((s, x) => s + 1 + (Number(x.acompanantes) || 0), 0);
-    res.innerHTML = `
-      <p class="imp-ok">${r.validos ? `✔ ${r.validos} invitados listos para cargar` : 'No hay filas válidas para cargar'} <small>(de ${leidas.length} ${origen}${simple ? ` · ${personas} personas con acompañantes` : ''})</small></p>
-      ${r.validos && r.etiquetas_nuevas?.length ? `<p class="hint">🏷 Etiquetas nuevas que se van a agregar a la lista del evento: ${chipsEtiquetas(r.etiquetas_nuevas)}</p>` : ''}
-      ${lista('Duplicados que se van a saltear', r.duplicados, 'imp-warn')}
-      ${lista('Filas con errores que se van a saltear', r.errores, 'imp-bad')}`;
-    if (r.validos) {
-      filas = leidas;
-      boton.disabled = false;
-      boton.textContent = `${simple ? 'Cargar' : 'Importar'} ${r.validos}`;
-    }
-  };
-  $('#impPlantilla', m.el) && ($('#impPlantilla', m.el).onclick = () => descargarPlantillaInvitados().catch(toastError));
-  if (simple) {
-    let espera;
-    $('#impTexto', m.el).oninput = (e) => {
-      clearTimeout(espera);
-      espera = setTimeout(() => revisar(filasDesdeTexto(e.target.value), 'líneas').catch((ex) => (res.innerHTML = `<p class="err">${esc(ex.message)}</p>`)), 400);
-    };
-    setTimeout(() => $('#impTexto', m.el)?.focus(), 30);
-  }
-  $('#impArchivo', m.el).onchange = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return revisar([], 'filas');
-    res.innerHTML = '<p class="hint">Revisando el archivo…</p>';
-    try {
-      await revisar(await leerArchivoInvitados(file, simple), 'filas');
-    } catch (ex) {
-      res.innerHTML = `<p class="err">${esc(ex.message)}</p>`;
-    }
-  };
 }
 
 // ───────── Tipos de entrada (ABM) ─────────

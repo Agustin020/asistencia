@@ -20,8 +20,26 @@ El personal de seguridad no entra al sistema: lo usan jefes y supervisores.
 | **Roles y permisos** | ABM de roles combinando permisos. Vienen creados *Administrador* (todo), *Jefe* y *Supervisor*. |
 | **Actividad** | Registro de quién hizo qué y cuándo (marcas, correcciones, altas, bajas, ingresos). |
 | **Clientes** | Para usar el sistema con varios clientes. Cada cliente ve sólo sus datos: personal, horarios, asistencia, eventos, invitados, tipos de entrada, usuarios y actividad. El **administrador general** (rol Administrador, sin cliente) da de alta clientes con su primer usuario (rol Jefe), elige arriba con qué cliente trabajar y puede darlos de baja o eliminarlos. Cada cliente crea sus propios usuarios y puede limitar a alguno a ciertos eventos. Los roles y permisos son comunes y sólo los administra el administrador general. |
-| **Invitados** | **Eventos** con QR o en **modo lista simple** (eventos privados: sin QR ni tipos, alcanza con el nombre; se pega la lista y en la puerta se tilda a cada invitado), con sus fechas de validez de los QR, lugar, puertas y mensaje de WhatsApp (se pueden archivar o eliminar). Cada invitado pertenece a un evento: ABM, importación (Excel/CSV, valida duplicados y obligatorios), traer invitados de otro evento y mover de evento. Cada uno recibe un **QR único** (token aleatorio de 128 bits, sin datos personales) con enlace personal, botón de WhatsApp, PNG y PDF masivo con una entrada por página. **Etiquetas** opcionales por invitado (Cena, Baile, Prensa, Intendente, CEO…): cada evento tiene su lista con orden y color (al renombrar o quitar una se actualiza en los invitados); en la ficha se eligen tocando o se crea una nueva, y también vienen al pegar la lista (`Pochi +2 #Cena`) o en una columna del Excel (la vista previa avisa las nuevas). Se asignan o quitan a varios a la vez, filtran la lista con cuántos llegaron de cada grupo y se ven grandes en la Puerta. Tipos de entrada con color, panel en vivo, historial de escaneos (incluidos los rechazados) y reportes Excel, todo por evento. Guía de uso en `docs/guia-qr`. |
+| **Invitados** | **Eventos** con QR o en **modo lista simple** (eventos privados: sin QR ni tipos, alcanza con el nombre; se pega la lista y en la puerta se tilda a cada invitado), con sus fechas de validez de los QR, lugar, puertas y mensaje de WhatsApp (se pueden archivar o eliminar). Cada invitado pertenece a un evento: ABM, **carga de listas** (ver abajo), traer invitados de otro evento y mover de evento. Cada uno recibe un **QR único** (token aleatorio de 128 bits, sin datos personales) con enlace personal, botón de WhatsApp, PNG y PDF masivo con una entrada por página. **Etiquetas** opcionales por invitado (Cena, Baile, Prensa, Intendente, CEO…): cada evento tiene su lista con orden y color (al renombrar o quitar una se actualiza en los invitados); en la ficha se eligen tocando o se crea una nueva, y también vienen al pegar la lista (`Pochi +2 #Cena`) o en una columna del Excel (la vista previa avisa las nuevas). Se asignan o quitan a varios a la vez, filtran la lista con cuántos llegaron de cada grupo y se ven grandes en la Puerta. Tipos de entrada con color, panel en vivo, historial de escaneos (incluidos los rechazados) y reportes Excel, todo por evento. Guía de uso en `docs/guia-qr`. |
 | **Puerta** | Se elige el evento y la puerta. Escaneo con la cámara del celular o con lectores USB/Bluetooth, y búsqueda manual (también por etiqueta). Verde = válido (entra todo el grupo), rojo = ya utilizado, inválido, de otro evento, anulado o fuera de horario. **Modo sin conexión**: descarga la lista (con el hash del token), registra en el celular y sincroniza al volver la señal; si otra puerta ya lo había dejado pasar, avisa el conflicto. |
+
+### Cargar una lista de invitados
+
+En **Invitados → Importar** (administrador y jefe, permiso `invitados.gestionar`) hay tres maneras, que terminan en la
+misma planilla para revisar y corregir antes de guardar:
+
+- **Pegar texto**, como lo mandaron: de WhatsApp, numerado, separado por comas, con secciones (`Cena:`, `Mesa 4`) o copiado
+  de Excel. Separa nombre, apellido, DNI, teléfono, mesa, etiquetas y acompañantes (`+2`, `y señora`, `4 personas`). No usa IA.
+- **Foto o PDF** de una lista impresa o escrita a mano, una o varias hojas. La lee una IA (Claude, de Anthropic). Con la IA
+  activada también aparece **Interpretar con IA** para textos muy desordenados.
+- **Excel o CSV**, con los encabezados en la primera fila.
+
+La planilla marca en rojo lo que falta (en eventos con QR cada invitado necesita apellido y DNI) y en amarillo lo que
+conviene mirar: letras dudosas o nombres que ya están en el evento. Las filas incompletas quedan en pantalla después de cargar.
+
+**Activar la lectura de fotos:** creá una clave en [platform.claude.com](https://platform.claude.com) (es un servicio pago,
+se cobra por uso y conviene ponerle un límite de gasto) y cargala en el servidor como `ANTHROPIC_API_KEY`. Sin la clave, todo lo demás funciona igual. Las fotos se envían a
+Anthropic para leerlas y este sistema no las guarda. Hay un tope de 60 lecturas por hora por cliente.
 
 ### Permisos disponibles
 
@@ -145,6 +163,7 @@ Restaurá **antes** del primer despliegue de la app (paso 4): si la app arranca 
 | `ADMIN_PASSWORD` | Sólo se usa si la base está vacía |
 | `EVENT_NAME` | `Mendotaku` |
 | `SESSION_HOURS` | `24` |
+| `ANTHROPIC_API_KEY` | Opcional: activa la lectura de listas desde una foto |
 
 **Deploy.** En los logs tiene que aparecer `Asistencia lista … base de datos: Postgres`.
 
